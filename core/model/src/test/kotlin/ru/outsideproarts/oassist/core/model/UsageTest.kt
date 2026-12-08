@@ -113,6 +113,59 @@ class UsageTest {
     }
 
     @Test
+    fun fullInput_isTotalMinusOutput_includingCache() {
+        // Anthropic-семантика: input без кэша, total = input + кэш-чтение + запись + вывод.
+        val anthropicLike = ProviderUsage.of(
+            inputTokens = 25,
+            outputTokens = 15,
+            totalTokens = 150,
+            cachedTokens = 100,
+            cacheWriteTokens = 10,
+        )
+        assertEquals(135L, anthropicLike.fullInputTokens)
+
+        // OpenAI-семантика: prompt включает cached, total = prompt + completion.
+        val openAiLike = ProviderUsage.of(
+            inputTokens = 100,
+            outputTokens = 50,
+            totalTokens = 150,
+            cachedTokens = 30,
+        )
+        assertEquals(100L, openAiLike.fullInputTokens)
+
+        // Восстановленный total = input + output — полный вход равен input.
+        assertEquals(10L, ProviderUsage.of(inputTokens = 10, outputTokens = 5).fullInputTokens)
+        // Без вывода полный вход не вывести — null, а не выдумка.
+        assertNull(ProviderUsage.of(totalTokens = 100).fullInputTokens)
+    }
+
+    @Test
+    fun fullInput_sumsAcrossTurnsRegardlessOfProtocolSemantics() {
+        val turns = listOf(
+            StoredTurn(
+                userText = "1",
+                usage = ProviderUsage.of(
+                    inputTokens = 25,
+                    outputTokens = 15,
+                    totalTokens = 150,
+                    cachedTokens = 100,
+                    cacheWriteTokens = 10,
+                ),
+            ),
+            StoredTurn(
+                userText = "2",
+                usage = ProviderUsage.of(inputTokens = 100, outputTokens = 50, totalTokens = 150, cachedTokens = 30),
+            ),
+        )
+
+        val total = aggregateUsage(turns)!!
+
+        // 135 + 100: складывается сравнимая величина, а не протокольный input.
+        assertEquals(235L, total.fullInputTokens)
+        assertEquals(total.fullInputTokens, total.totalTokens!! - total.outputTokens!!)
+    }
+
+    @Test
     fun of_mapsExtendedFields() {
         val limits = RateLimitSnapshot(requests = RateLimitBucket(limit = 100, remaining = 40))
         val usage = ProviderUsage.of(

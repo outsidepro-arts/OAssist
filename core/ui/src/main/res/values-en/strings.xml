@@ -21,6 +21,7 @@
     <string name="usage_totals">Total: %1$s tokens · turns: %2$d</string>
     <string name="usage_totals_cost">Total: %1$s tokens · $%2$s · turns: %3$d</string>
     <string name="usage_input">Input tokens: %1$s</string>
+    <string name="usage_full_input">Full input: %1$s</string>
     <string name="usage_output">Output tokens: %1$s</string>
     <string name="usage_cached">Cached tokens: %1$s</string>
     <string name="usage_turns">Turns: %1$d</string>

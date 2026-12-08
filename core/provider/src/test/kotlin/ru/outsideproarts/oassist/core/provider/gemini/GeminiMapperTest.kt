@@ -32,6 +32,24 @@ class GeminiMapperTest {
         assertNull(system)
     }
 
+    /**
+     * Хвостовые SYSTEM-сообщения (инструкции навыков) не теряются и сохраняют
+     * порядок. Известное ограничение prompt cache: у Gemini нет inline
+     * system-роли, все SYSTEM склеиваются в ведущий `system_instruction`,
+     * поэтому его рост при загрузке навыка переписывает system-блок.
+     */
+    @Test
+    fun trailingSystemMessages_foldIntoSystemInstructionInWireOrder() {
+        val (system, contents) = mapGeminiContents(listOf(
+            ChatMessage(ChatRole.SYSTEM, "Ты ассистент"),
+            ChatMessage(ChatRole.USER, "Привет"),
+            ChatMessage(ChatRole.SYSTEM, "Загруженные инструкции включённого навыка:\nТело навыка"),
+        ))
+
+        assertEquals("Ты ассистент\n\nЗагруженные инструкции включённого навыка:\nТело навыка", system!!.parts.single().text)
+        assertEquals(1, contents.size)
+    }
+
     @Test
     fun assistantWithToolCalls_mapsToModelWithFunctionCall() {
         val (_, contents) = mapGeminiContents(listOf(

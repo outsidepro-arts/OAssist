@@ -42,7 +42,10 @@ object PromptRenderer {
         val rendered = PLACEHOLDER.replace(template) { match ->
             when (match.groupValues[1]) {
                 "locale" -> inputs.locale.trim()
-                "time" -> inputs.time.trim()
+                // Время — данные текущего хода, не system prompt: его значение меняется
+                // каждый ход, а волатильность первого wire-элемента сбрасывает prompt
+                // cache провайдера на всём префиксе (system + tools + история).
+                "time" -> dataReference(inputs.time.trim(), ContextSource.CURRENT_TIME, context, russian)
                 "device" -> inputs.device.trim()
                 "skills" -> skillsBlock(inputs.skills, russian)
                 "memory" -> dataReference(memory, ContextSource.MEMORY, context, russian)
@@ -70,6 +73,8 @@ object PromptRenderer {
             ContextSource.MEMORY -> if (russian) "[Данные из пользовательской памяти]" else "[User memory data]"
             ContextSource.SCREEN -> if (russian) "[Данные с экрана]" else "[Screen data]"
             ContextSource.SHARED_CONTENT -> if (russian) "[Переданные пользователем данные]" else "[User-shared data]"
+            ContextSource.CURRENT_TIME ->
+                if (russian) "[указано в данных текущего запроса]" else "[provided with the current request]"
             ContextSource.UNKNOWN_HISTORY -> if (russian) "[Исторические данные]" else "[Historical data]"
         }
     }

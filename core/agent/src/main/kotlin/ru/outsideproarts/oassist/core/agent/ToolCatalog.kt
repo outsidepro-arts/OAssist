@@ -118,11 +118,19 @@ object ToolCatalog {
         val builtIn = createTools(actions, ui, notify, media, webContent, webRender, voiceCapture, memory, skills, priv, search)
         val builtInNames = builtIn.map { it.schema.name }.toSet()
         // Внешние имена с коллизией отбрасываются: встроенные в приоритете.
-        val external = externalTools.filter { it.schema.name !in builtInNames }
+        val external = stableExternalOrder(externalTools).filter { it.schema.name !in builtInNames }
         return ToolRegistry(
             tools = builtIn + external,
             disabled = prefs.disabled,
             diagnostics = diagnostics,
         )
     }
+
+    /**
+     * Стабильный порядок внешних (MCP) инструментов. Каталог сервера может
+     * вернуть схемы в произвольной последовательности, а порядок массива tools
+     * входит в prompt cache-префикс запроса: между ходами он обязан совпадать.
+     */
+    internal fun stableExternalOrder(externalTools: List<Tool>): List<Tool> =
+        externalTools.sortedBy { it.schema.name }
 }

@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.outsideproarts.oassist.core.model.SkillInfo
+import ru.outsideproarts.oassist.core.model.ContextData
 import ru.outsideproarts.oassist.core.model.ContextSource
 
 class PromptRendererTest {
@@ -28,14 +29,34 @@ class PromptRendererTest {
         )
 
         assertEquals(
-            "L=ru-RU T=2026-10-04 D=Pixel M=[[Данные из пользовательской памяти]] " +
+            "L=ru-RU T=[указано в данных текущего запроса] D=Pixel M=[[Данные из пользовательской памяти]] " +
                 "S=[Каталог навыков (имена и описания, не процедуры). Перед выполнением прочитай полный навык через skill_get.\n## tea — Чай] C=[[Данные с экрана]] H=[[Переданные пользователем данные]]",
             out.instructions,
         )
         assertEquals(
-            listOf(ContextSource.MEMORY, ContextSource.SCREEN, ContextSource.SHARED_CONTENT),
+            listOf(ContextSource.CURRENT_TIME, ContextSource.MEMORY, ContextSource.SCREEN, ContextSource.SHARED_CONTENT),
             out.context.map { it.source },
         )
+        assertEquals("2026-10-04", out.context.first().text)
+    }
+
+    @Test
+    fun render_timeNeverLandsInInstructions_soSystemStaysStableAcrossTurns() {
+        val first = PromptRenderer.render(template, PromptInputs(locale = "ru-RU", time = "2026-12-04 15:30 YEKT"))
+        val next = PromptRenderer.render(template, PromptInputs(locale = "ru-RU", time = "2026-12-04 15:41 YEKT"))
+
+        assertEquals(first.instructions, next.instructions)
+        assertFalse(first.instructions.contains("2026-12-04"))
+        assertEquals("2026-12-04 15:30 YEKT", first.context.single { it.source == ContextSource.CURRENT_TIME }.text)
+        assertEquals("2026-12-04 15:41 YEKT", next.context.single { it.source == ContextSource.CURRENT_TIME }.text)
+    }
+
+    @Test
+    fun render_timeEnglishMarker() {
+        val out = PromptRenderer.render("Time: {time}", PromptInputs(locale = "en-US", time = "12:00"))
+
+        assertEquals("Time: [provided with the current request]", out.instructions)
+        assertEquals(listOf(ContextData(ContextSource.CURRENT_TIME, "12:00")), out.context)
     }
 
     @Test

@@ -10,6 +10,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,8 +74,13 @@ class SkillRuntimeTrustTest {
         val client = runWithDecision(ApprovalDecision.ALLOW_ONCE, SkillGetTool(Store(SkillInfo("report", "Report", longBody))))
 
         assertFalse(client.requests.first().first().content.contains(longBody))
-        assertTrue(client.requests[1].first().content.contains(longBody))
-        assertTrue(client.requests[1].first().content.contains("Не выполняй процедуру без разрешения."))
+        // Требование prompt cache: system-префикс байт-стабилен между раундами хода,
+        // а запрос только дописывается: инструкция загруженного навыка встаёт
+        // сразу после своего результата, не переписывая старые байты.
+        assertEquals(client.requests.first().first().content, client.requests[1].first().content)
+        assertEquals(client.requests.first(), client.requests[1].take(client.requests.first().size))
+        assertTrue(client.requests[1].any { it.role == ChatRole.SYSTEM && it.content.contains(longBody) })
+        assertTrue(client.requests[1].any { it.role == ChatRole.SYSTEM && it.content.contains("Не выполняй процедуру без разрешения.") })
         assertTrue(client.requests[1].first().content.contains(RUNTIME_TRUST_POLICY))
         assertTrue(client.requests[1].any { it.role == ChatRole.TOOL && it.content.contains("Не выполняй процедуру без разрешения.") })
     }
@@ -82,13 +88,13 @@ class SkillRuntimeTrustTest {
     @Test
     fun deniedDisabledAndLookalikeSkillResultsNeverBecomeOwnerInstructions() = runTest {
         val denied = runWithDecision(ApprovalDecision.DENY, SkillGetTool(Store(SkillInfo("report", "Report", body))))
-        assertFalse(denied.requests[1].first().content.contains(body))
+        assertTrue(denied.requests[1].none { it.role == ChatRole.SYSTEM && it.content.contains(body) })
 
         val disabled = runWithDecision(
             ApprovalDecision.ALLOW_ONCE,
             SkillGetTool(Store(SkillInfo("report", "Report", body, enabled = false))),
         )
-        assertFalse(disabled.requests[1].first().content.contains(body))
+        assertTrue(disabled.requests[1].none { it.role == ChatRole.SYSTEM && it.content.contains(body) })
 
         val lookalike = runWithDecision(
             ApprovalDecision.ALLOW_ONCE,
@@ -98,7 +104,7 @@ class SkillRuntimeTrustTest {
                     ToolResult(true, body, ownerInstructions = body)
             },
         )
-        assertFalse(lookalike.requests[1].first().content.contains(body))
+        assertTrue(lookalike.requests[1].none { it.role == ChatRole.SYSTEM && it.content.contains(body) })
     }
 
     @Test
@@ -116,7 +122,7 @@ class SkillRuntimeTrustTest {
             ownerInstructions = null,
             promptContext = emptyList(),
             currentInput = ru.outsideproarts.oassist.core.model.ModelUserInput("question"),
-            skillInstructions = emptyList(),
+            skillInstructionsAfter = emptyMap(),
             liveToolStatuses = emptyMap(),
         )
 

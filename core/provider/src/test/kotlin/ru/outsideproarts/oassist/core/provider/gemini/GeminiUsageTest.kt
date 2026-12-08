@@ -22,6 +22,25 @@ class GeminiUsageTest {
         assertEquals(12L, usage.outputTokens)
         assertEquals(101L, usage.totalTokens)
         assertEquals(40L, usage.cachedTokens)
+        // Полный вход = prompt (cachedContent уже внутри prompt).
+        assertEquals(89L, usage.fullInputTokens)
+    }
+
+    @Test
+    fun usageMetadata_withoutNativeTotal_composesTotalIncludingToolTokens() {
+        // Инвариант total = полный вход + вывод: toolUsePrompt входит в полный вход,
+        // хотя не входит в promptTokenCount.
+        val metadata = GeminiUsageMetadataDto(
+            promptTokenCount = 10,
+            candidatesTokenCount = 5,
+            thoughtsTokenCount = 7,
+            toolUsePromptTokenCount = 30,
+        )
+
+        val usage = metadata.toProviderUsage()!!
+
+        assertEquals(52L, usage.totalTokens)
+        assertEquals(40L, usage.fullInputTokens)
     }
 
     @Test

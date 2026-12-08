@@ -70,6 +70,14 @@ data class RateLimitSnapshot(
  * [reasoningTokens] — «мышление» (входит в output), [toolTokens] — токены
  * результатов инструментов, отданных модели (Gemini toolUsePrompt).
  *
+ * Инвариант суммарного счёта: [totalTokens] = полный вход + вывод, где полный
+ * вход включает чтение и запись кэша ([fullInputTokens]). Маппинг каждого
+ * протокола обязан его соблюдать: иначе «Итого» и «полный вход» нельзя
+ * сравнивать между провайдерами. Для протоколов без собственного total
+ * (Anthropic, билленые токены OpenCode) total считает маппинг протокола, где
+ * известна семантика input; универсальный фолбэк `input + output` корректен
+ * только там, где input включает кэш (OpenAI/Gemini).
+ *
  * Стоимость: [costUsd] — списано с баланса (Zen/прокси; BYOK — оценка, см.
  * [costEstimated]); стандартные API OpenAI/Anthropic/Gemini стоимость не отдают —
  * null значит «неизвестно», а не «бесплатно». [listCostUsd] — по прайсу модели,
@@ -112,12 +120,30 @@ data class ProviderUsage(
             requests == null &&
             rateLimits == null
 
+    /**
+     * Полный вход: все входные токены, включая чтение и запись кэша. Единая
+     * сравнимая между провайдерами величина (см. инвариант total): вычисляется
+     * как `totalTokens - outputTokens`, поэтому не зависит от того, включает ли
+     * кэш input конкретного протокола. Null — провайдер не дал total или вывод.
+     * При частичных данных (например, `message_delta` без input) — сумма
+     * известных компонент: занижена на недостающие; в агрегатах запись без
+     * вывода завышает полный вход на её output.
+     */
+    val fullInputTokens: Long?
+        get() {
+            val total = totalTokens ?: return null
+            val output = outputTokens ?: return null
+            return total - output
+        }
+
     companion object {
         /**
          * Фабрика с восстановлением [totalTokens]: если провайдер total не прислал,
-         * а input+output есть — total = их сумма (так шлют Anthropic и Gemini
-         * в message_start/промежуточных чанках). Клиенты, знающие полный состав
-         * входа (Anthropic: input + запись/чтение кэша), передают total явно.
+         * а input+output есть — total = их сумма. Фолбэк корректен только там, где
+         * input включает кэш и нет отдельного tool-входа (OpenAI): маппинг с input
+         * без кэша (Anthropic, билленые токены OpenCode) и Gemini (tool-вход)
+         * передают total явно с учётом всех компонентов, чтобы выполнялся
+         * инвариант total = полный вход + вывод.
          */
         fun of(
             inputTokens: Long? = null,

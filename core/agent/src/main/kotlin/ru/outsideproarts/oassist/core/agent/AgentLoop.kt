@@ -146,7 +146,10 @@ class AgentLoop(
             inCallbackContext { onTurnMessages?.invoke(messages.drop(turnStart).toList()) }
         }
         try {
-        val liveSkillInstructions = linkedSetOf<String>()
+        // Тела навыков, загруженных в текущем ходе, с позицией загрузки:
+        // абсолютный индекс сообщения-результата, после которого тело встаёт в
+        // wire (см. buildRuntimeMessages): запрос между раундами только дописывается.
+        val liveSkillInstructions = linkedMapOf<Int, String>()
         val liveToolStatuses = mutableMapOf<Int, Boolean>()
 
         val tools = toolRegistry?.schemas()?.map {
@@ -202,7 +205,7 @@ class AgentLoop(
                 systemPrompt,
                 promptContext,
                 currentInput.copy(requestText = hoisted.messages[currentUserIndex].content),
-                liveSkillInstructions.toList(),
+                liveSkillInstructions,
                 liveToolStatuses,
                 hoisted.sources,
             )
@@ -357,7 +360,11 @@ class AgentLoop(
                     content = Json.encodeToString(ChatMessage(ChatRole.TOOL, result.output, images = result.images)),
                     secrets = diagnosticSecrets())
                 if (result.success && toolRegistry?.find(tc.name) is SkillGetTool) {
-                    result.ownerInstructions?.takeIf { it.isNotBlank() }?.let(liveSkillInstructions::add)
+                    result.ownerInstructions?.takeIf { it.isNotBlank() }?.let { body ->
+                        if (body !in liveSkillInstructions.values) {
+                            liveSkillInstructions[messages.lastIndex] = body
+                        }
+                    }
                 }
                 if (!includesBuiltinBye) inCallbackContext { events?.onToolResult(narrationName, result.output, result.success) }
                 // Результат — отдельной сущностью ToolResult (в полотно «Ход работы»,

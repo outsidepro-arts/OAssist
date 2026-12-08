@@ -213,16 +213,27 @@ class GeminiClient internal constructor(
  * toolTokens (входят в total провайдера, но не в prompt/candidates).
  * Cost/opencode — расширение OpenCode на Gemini-протоколе.
  */
-internal fun GeminiUsageMetadataDto.toProviderUsage(): ProviderUsage? = mapProviderUsage(
-    inputTokens = promptTokenCount,
-    outputTokens = sumNullable(candidatesTokenCount, thoughtsTokenCount),
-    totalTokens = totalTokenCount,
-    cachedTokens = cachedContentTokenCount,
-    reasoningTokens = thoughtsTokenCount,
-    toolTokens = toolUsePromptTokenCount,
-    costUsd = cost,
-    openCode = opencode,
-)
+internal fun GeminiUsageMetadataDto.toProviderUsage(): ProviderUsage? {
+    // Инвариант модели: total = полный вход + вывод. toolUsePrompt входит в total
+    // провайдера, но не в prompt/candidates — без нативного totalTokenCount состав
+    // надо собрать самим, иначе tool-вход выпадает и из total, и из полного входа.
+    val composedTotal = if (promptTokenCount != null) {
+        (promptTokenCount ?: 0) + (candidatesTokenCount ?: 0) +
+            (thoughtsTokenCount ?: 0) + (toolUsePromptTokenCount ?: 0)
+    } else {
+        null
+    }
+    return mapProviderUsage(
+        inputTokens = promptTokenCount,
+        outputTokens = sumNullable(candidatesTokenCount, thoughtsTokenCount),
+        totalTokens = totalTokenCount ?: composedTotal,
+        cachedTokens = cachedContentTokenCount,
+        reasoningTokens = thoughtsTokenCount,
+        toolTokens = toolUsePromptTokenCount,
+        costUsd = cost,
+        openCode = opencode,
+    )
+}
 
 private fun sumNullable(a: Long?, b: Long?): Long? = when {
     a == null -> b

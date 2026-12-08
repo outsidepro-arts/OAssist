@@ -98,6 +98,29 @@ class OpenAiResponsesTest {
         assertEquals("screen=on", output["output"]!!.jsonPrimitive.content)
     }
 
+    /**
+     * Хвостовые SYSTEM-сообщения (инструкции навыков) не теряются и сохраняют
+     * порядок. Известное следствие для prompt cache: все SYSTEM склеиваются в
+     * `instructions` — для Anthropic/Gemini это ограничение протокола (inline
+     * system-роли в input нет), а для Responses — выбор маппера для
+     * единообразия с прежним поведением: API допускает system-элементы и в
+     * input, позиционная «дописываемость» для Responses — возможное улучшение
+     * за пределами этой задачи.
+     */
+    @Test
+    fun mapResponsesInput_trailingSystemMessages_foldIntoInstructionsInWireOrder() {
+        val messages = listOf(
+            ChatMessage(ChatRole.SYSTEM, "Ты ассистент"),
+            ChatMessage(ChatRole.USER, "Привет"),
+            ChatMessage(ChatRole.SYSTEM, "Загруженные инструкции включённого навыка:\nТело навыка"),
+        )
+
+        val (instructions, items) = OpenAiResponsesClient.mapResponsesInput(messages)
+
+        assertEquals("Ты ассистент\n\nЗагруженные инструкции включённого навыка:\nТело навыка", instructions)
+        assertEquals(1, items.size)
+    }
+
     @Test
     fun mapResponsesInput_toolImages_goAsSeparateUserItem() {
         val messages = listOf(
@@ -274,6 +297,8 @@ class OpenAiResponsesTest {
         assertEquals(100L, usage.inputTokens)
         assertEquals(50L, usage.outputTokens)
         assertEquals(150L, usage.totalTokens)
+        // Полный вход = input_tokens (cached уже внутри): инвариант total = полный вход + вывод.
+        assertEquals(100L, usage.fullInputTokens)
         assertEquals(30L, usage.cachedTokens)
     }
 

@@ -24,15 +24,26 @@ internal fun mapProviderUsage(
     openCode: OpenCodeUsageExtensionDto? = null,
 ): ProviderUsage? {
     val billed = openCode?.tokens
+    val inputFromBilled = inputTokens == null && billed?.input != null
     val input = inputTokens ?: billed?.input
     val output = outputTokens ?: billed?.output
     val cacheWrite = cacheWriteTokens
         ?: sumNullable(billed?.cacheWrite5m, billed?.cacheWrite1h)
+    val cached = cachedTokens ?: billed?.cacheRead
+    // Билленый input OpenCode — без чтения/записи кэша: универсальный фолбэк
+    // `input + output` занизил бы total. Инвариант модели: total = полный вход
+    // (включая кэш) + вывод.
+    val total = totalTokens
+        ?: if (inputFromBilled && input != null && output != null) {
+            input + output + (cached ?: 0) + (cacheWrite ?: 0) + (toolTokens ?: 0)
+        } else {
+            null
+        }
     val mapped = ProviderUsage.of(
         inputTokens = input,
         outputTokens = output,
-        totalTokens = totalTokens,
-        cachedTokens = cachedTokens ?: billed?.cacheRead,
+        totalTokens = total,
+        cachedTokens = cached,
         cacheWriteTokens = cacheWrite,
         reasoningTokens = reasoningTokens ?: billed?.reasoning,
         toolTokens = toolTokens,

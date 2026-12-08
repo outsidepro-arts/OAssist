@@ -21,6 +21,7 @@
     <string name="usage_totals">Всего: %1$s токенов · ходов: %2$d</string>
     <string name="usage_totals_cost">Всего: %1$s токенов · $%2$s · ходов: %3$d</string>
     <string name="usage_input">Входные токены: %1$s</string>
+    <string name="usage_full_input">Полный вход: %1$s</string>
     <string name="usage_output">Выходные токены: %1$s</string>
     <string name="usage_cached">Кэш-токены: %1$s</string>
     <string name="usage_turns">Ходов: %1$d</string>

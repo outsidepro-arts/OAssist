@@ -24,6 +24,8 @@ class OpenAiUsageTest {
         assertEquals(20L, usage.outputTokens)
         assertEquals(120L, usage.totalTokens)
         assertEquals(30L, usage.cachedTokens)
+        // Полный вход = prompt (cached уже внутри prompt): инвариант total = полный вход + вывод.
+        assertEquals(100L, usage.fullInputTokens)
         assertNull(usage.costUsd)
     }
 

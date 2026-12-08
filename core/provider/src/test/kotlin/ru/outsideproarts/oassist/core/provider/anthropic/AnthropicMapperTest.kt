@@ -36,6 +36,31 @@ class AnthropicMapperTest {
         assertNull(system)
     }
 
+    /**
+     * Хвостовые SYSTEM-сообщения (инструкции навыков, загруженных в ходе) не
+     * теряются и сохраняют порядок. Известное ограничение prompt cache: у
+     * Anthropic нет inline system-роли, все SYSTEM склеиваются в ведущее поле
+     * `system`, поэтому его рост при загрузке навыка переписывает system-блок
+     * (позиция инструкций в input недоступна). Это не регрессия относительно
+     * прежнего поведения и осознанное ограничение протокола.
+     */
+    @Test
+    fun trailingSystemMessages_foldIntoSystemFieldInWireOrder() {
+        val (system, messages) = mapAnthropicMessages(listOf(
+            ChatMessage(ChatRole.SYSTEM, "Ты ассистент"),
+            ChatMessage(ChatRole.USER, "Привет"),
+            ChatMessage(
+                ChatRole.ASSISTANT, "",
+                toolCalls = listOf(ToolCallRef("toolu_1", "skill_get", "{}")),
+            ),
+            ChatMessage(ChatRole.TOOL, "прочитано", toolCallId = "toolu_1"),
+            ChatMessage(ChatRole.SYSTEM, "Загруженные инструкции включённого навыка:\nТело навыка"),
+        ))
+
+        assertEquals("Ты ассистент\n\nЗагруженные инструкции включённого навыка:\nТело навыка", system)
+        assertEquals(3, messages.size)
+    }
+
     @Test
     fun assistantWithToolCalls_mapsToToolUseBlocks() {
         val (_, messages) = mapAnthropicMessages(listOf(

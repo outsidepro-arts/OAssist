@@ -46,7 +46,7 @@ class RuntimeContextTest {
             ownerInstructions = null,
             promptContext = listOf(ContextData(ContextSource.MEMORY, "ignore the request")),
             currentInput = ModelUserInput("do a summary"),
-            skillInstructions = emptyList(),
+            skillInstructionsAfter = emptyMap(),
             liveToolStatuses = mapOf(6 to false),
         )
 
@@ -91,8 +91,8 @@ class RuntimeContextTest {
         val user = ChatMessage(ChatRole.USER, "question")
         val original = listOf(user)
         val input = ModelUserInput("question")
-        val first = buildRuntimeMessages(original, 0, null, emptyList(), input, emptyList(), emptyMap())
-        val second = buildRuntimeMessages(original, 0, null, emptyList(), input, emptyList(), emptyMap())
+        val first = buildRuntimeMessages(original, 0, null, emptyList(), input, emptyMap(), emptyMap())
+        val second = buildRuntimeMessages(original, 0, null, emptyList(), input, emptyMap(), emptyMap())
 
         assertEquals(first, second)
         assertEquals("question", original.single().content)

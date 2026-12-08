@@ -162,7 +162,7 @@ internal fun anthropicUsageOrNull(
     fun <T> pick(selector: (AnthropicUsageDto) -> T?): T? =
         delta?.let(selector) ?: start?.let(selector)
 
-    val input = pick { it.inputTokens }
+    val input = pick { it.inputTokens } ?: pick { it.opencode?.tokens?.input }
     val output = pick { it.outputTokens }
     val cacheWrite = pick {
         it.cacheCreationInputTokens

@@ -4,7 +4,9 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.headers
 import io.ktor.client.request.setBody
 import io.ktor.http.HttpHeaders
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import ru.outsideproarts.oassist.core.data.secret.SecretStore
@@ -167,7 +169,25 @@ private val DIALOG_KEY_SEPARATOR: String = Char.MIN_VALUE.toString()
 internal fun dialogKey(messages: List<ChatMessage>): String {
     val system = messages.firstOrNull { it.role == ChatRole.SYSTEM }?.content.orEmpty()
     val firstUser = messages.firstOrNull { it.role == ChatRole.USER }?.content.orEmpty()
-    return system + DIALOG_KEY_SEPARATOR + firstUser
+    return system + DIALOG_KEY_SEPARATOR + stableUserHead(firstUser)
+}
+
+/**
+ * Текст просьбы первого user-сообщения без volatile-полей его wire-конверта.
+ * Форма конверта меняется между запросами («текущий запрос» → «история», поля
+ * адресации и контекста), а ключ диалога обязан оставаться прежним — иначе
+ * пиннинг заголовков агрегатора (см. OpenCodeZen) сбрасывается на каждом ходе.
+ * Известный край: содержимое сообщения, выросшего за бюджет образов или
+ * затронутого переносом закреплённых образов, меняется ретроактивно и ключ
+ * с ним (см. ImageBudget/PinnedImages).
+ */
+private fun stableUserHead(content: String): String {
+    val envelope = runCatching {
+        Json.parseToJsonElement(content)
+    }.getOrNull() as? JsonObject ?: return content
+    val request = (envelope["request"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val history = (envelope["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    return request ?: history ?: content
 }
 
 /**

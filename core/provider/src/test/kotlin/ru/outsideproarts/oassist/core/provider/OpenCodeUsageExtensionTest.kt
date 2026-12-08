@@ -65,10 +65,41 @@ class OpenCodeUsageExtensionTest {
         val usage = json.decodeFromString(ChatResponseDto.serializer(), data).usageOrCost()!!
         assertEquals(7L, usage.inputTokens)
         assertEquals(3L, usage.outputTokens)
-        assertEquals(10L, usage.totalTokens)
+        // Требование (изменено): total = полный вход + вывод, полный вход включает
+        // чтение кэша. Прежний фолбэк input + output (10) занижал total на кэш.
+        assertEquals(14L, usage.totalTokens)
+        assertEquals(11L, usage.fullInputTokens)
         assertEquals(2L, usage.reasoningTokens)
         assertEquals(4L, usage.cachedTokens)
         assertEquals(BillingSource.GO, usage.billingSource)
+    }
+
+    @Test
+    fun completions_openCodeTokensWithCacheWrite_totalIncludesBothCacheSides() {
+        val data = """
+            {"choices":[],"usage":{"opencode":{"tokens":{"input":7,"output":3,"cache_read":4,"cache_write_5m":10,"cache_write_1h":5}}}}
+        """.trimIndent()
+        val usage = json.decodeFromString(ChatResponseDto.serializer(), data).usageOrCost()!!
+
+        // Полный вход = input + чтение + запись; total = полный вход + вывод.
+        assertEquals(26L, usage.fullInputTokens)
+        assertEquals(29L, usage.totalTokens)
+    }
+
+    @Test
+    fun anthropic_deltaWithoutNativeInput_fallsBackToBilledInputInTotal() {
+        // Регрессия: без нативных input_tokens полный вход добирается из билленых
+        // токенов OpenCode и не должен выпадать из total.
+        val delta = json.decodeFromString(
+            AnthropicMessageDeltaEvent.serializer(),
+            """{"type":"message_delta","usage":{"output_tokens":15,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"opencode":{"tokens":{"input":7,"reasoning":6}}}}""",
+        )
+
+        val usage = anthropicUsageOrNull(null, delta.usage)!!
+
+        assertEquals(7L, usage.inputTokens)
+        assertEquals(132L, usage.totalTokens) // 7 + 15 + 10 + 100
+        assertEquals(117L, usage.fullInputTokens)
     }
 
     @Test
@@ -107,6 +138,7 @@ class OpenCodeUsageExtensionTest {
         assertEquals(25L, usage.inputTokens)
         assertEquals(15L, usage.outputTokens)
         assertEquals(150L, usage.totalTokens)
+        assertEquals(135L, usage.fullInputTokens)
         assertEquals(10L, usage.cacheWriteTokens)
         assertEquals(100L, usage.cachedTokens)
         assertEquals(0.0041, usage.costUsd!!, 1e-9)

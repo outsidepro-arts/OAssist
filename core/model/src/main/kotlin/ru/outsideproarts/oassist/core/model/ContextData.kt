@@ -8,6 +8,12 @@ enum class ContextSource {
     MEMORY,
     SCREEN,
     SHARED_CONTENT,
+    /**
+     * Время текущего запроса. Данные хода, а не system prompt: волатильное
+     * значение в начале запроса сбрасывало бы prompt cache провайдера между
+     * ходами (см. PromptRenderer).
+     */
+    CURRENT_TIME,
     UNKNOWN_HISTORY,
 }
 

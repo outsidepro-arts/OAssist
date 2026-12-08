@@ -92,9 +92,13 @@ fun OAssistUsageTotalsLine(
 
 /**
  * Детальная статистика диалога (окно «Информация о чате»): токены с разбивкой
- * (кэш-чтение/запись, мышление, токены инструментов), запросы к модели,
- * блок стоимости (списано/по прайсу/зачтено в лимит/источник) и блок лимитов
- * из заголовков ответа провайдера. Поля без данных не показываются.
+ * (полный вход с кэш-чтением/записью, мышление, токены инструментов), запросы
+ * к модели, блок стоимости (списано/по прайсу/зачтено в лимит/источник) и блок
+ * лимитов из заголовков ответа провайдера. «Полный вход» — сравнимая между
+ * провайдерами величина (включает кэш); для записей без вывода/total она
+ * недоступна и показывается нативный «Входные токены». Старые билленые записи
+ * сохранены со старым total без кэша — их «Полный вход» соответствует
+ * сохранённому total. Поля без данных не показываются.
  * Статичный текст — не live region.
  */
 @Composable
@@ -103,8 +107,13 @@ fun OAssistUsageDetails(
     turns: Int,
     modifier: Modifier = Modifier,
 ) {
+    val fullInput = usage?.fullInputTokens
+    val nativeInput = usage?.inputTokens
     val tokenRows = buildList {
-        usage?.inputTokens?.let { add(stringResource(R.string.usage_input, formatTokenCount(it))) }
+        when {
+            fullInput != null -> add(stringResource(R.string.usage_full_input, formatTokenCount(fullInput)))
+            nativeInput != null -> add(stringResource(R.string.usage_input, formatTokenCount(nativeInput)))
+        }
         usage?.cachedTokens?.takeIf { it > 0 }
             ?.let { add(stringResource(R.string.usage_cached, formatTokenCount(it))) }
         usage?.outputTokens?.let { add(stringResource(R.string.usage_output, formatTokenCount(it))) }

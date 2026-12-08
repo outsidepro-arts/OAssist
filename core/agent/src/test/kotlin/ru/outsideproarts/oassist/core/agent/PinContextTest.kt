@@ -29,7 +29,7 @@ class PinContextTest {
             ownerInstructions = null,
             promptContext = emptyList(),
             currentInput = ModelUserInput("запрос"),
-            skillInstructions = emptyList(),
+            skillInstructionsAfter = emptyMap(),
             liveToolStatuses = liveToolStatuses,
         )
 

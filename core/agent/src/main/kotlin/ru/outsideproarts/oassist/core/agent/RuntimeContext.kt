@@ -45,26 +45,37 @@ internal fun buildRuntimeMessages(
     ownerInstructions: String?,
     promptContext: List<ContextData>,
     currentInput: ModelUserInput,
-    skillInstructions: List<String>,
+    /**
+     * Инструкции навыков, загруженных в текущем ходе: абсолютный индекс
+     * сообщения-результата транскрипта, после которого встаёт тело (см.
+     * [sanitizeHistory] — позиция фиксируется моментом загрузки, поэтому
+     * запрос между раундами хода только дописывается).
+     */
+    skillInstructionsAfter: Map<Int, String>,
     liveToolStatuses: Map<Int, Boolean>,
     /** Закреплённые образы в текущем сообщении: источник, заметка, число образов (см. hoistPinnedImages). */
     pinnedImages: List<HoistedPinnedSource> = emptyList(),
 ): List<ChatMessage> {
     val request = ownerInstructions?.trim().orEmpty()
+    // Первый wire-элемент обязан быть байт-стабильным между ходами: любое его
+    // изменение (например, время) сбрасывает prompt cache провайдера на всём
+    // запросе. Поэтому system собирается только из стабильных частей.
     val systemParts = buildList {
         add(RUNTIME_TRUST_POLICY)
         if (request.isNotEmpty()) add("Инструкции режима владельца:\n$request")
-        skillInstructions.forEach { body -> add("Загруженные инструкции включённого навыка:\n$body") }
     }
     val context = (promptContext + currentInput.context).distinct()
     val wireCallIds = mutableSetOf<String>()
-    val beforeCurrent = sanitizeHistory(transcript.take(currentUserIndex), 0, currentUserIndex, wireCallIds, emptyMap())
+    val beforeCurrent = sanitizeHistory(
+        transcript.take(currentUserIndex), 0, currentUserIndex, wireCallIds, emptyMap(), emptyMap(),
+    )
     val afterCurrent = sanitizeHistory(
         transcript.drop(currentUserIndex + 1),
         currentUserIndex + 1,
         currentUserIndex,
         wireCallIds,
         liveToolStatuses,
+        skillInstructionsAfter,
     )
     val currentMessage = transcript.getOrNull(currentUserIndex)
     val current = currentMessage?.copy(
@@ -85,14 +96,27 @@ private fun sanitizeHistory(
     currentBase: Int,
     wireCallIds: MutableSet<String>,
     liveToolStatuses: Map<Int, Boolean>,
+    skillAfter: Map<Int, String>,
 ): List<ChatMessage> {
     val result = mutableListOf<ChatMessage>()
+    // Тела навыков, загруженных в текущем ходе, встают ровно после того
+    // сообщения-результата, на котором были загружены: позиция не «плывёт» при
+    // росте транскрипта, и запрос между раундами хода только дописывается
+    // (prompt cache-префикс не переписывается). Невостребованные позиции
+    // дописываются в хвост: тело не должно теряться.
+    val pendingSkills = skillAfter.toSortedMap()
+    fun MutableList<ChatMessage>.flushSkills(at: Int) {
+        pendingSkills.remove(at)?.let { body ->
+            add(ChatMessage(ChatRole.SYSTEM, "Загруженные инструкции включённого навыка:\n$body"))
+        }
+    }
     var index = 0
     while (index < history.size) {
         val message = history[index]
         val absoluteIndex = transcriptOffset + index
         if (message.role == ChatRole.SYSTEM) {
             result += historicalData(message, envelopeId(message, absoluteIndex, currentBase))
+            result.flushSkills(absoluteIndex)
             index++
             continue
         }
@@ -123,6 +147,7 @@ private fun sanitizeHistory(
                         liveToolStatuses[replyIndex],
                         envelopeId(reply, replyIndex, currentBase),
                     )
+                    result.flushSkills(replyIndex)
                 }
                 index += count + 1
             } else {
@@ -134,6 +159,7 @@ private fun sanitizeHistory(
                     ),
                     envelopeId(message, absoluteIndex, currentBase),
                 )
+                result.flushSkills(absoluteIndex)
                 index++
             }
             continue
@@ -158,7 +184,11 @@ private fun sanitizeHistory(
                 ChatRole.SYSTEM, ChatRole.TOOL -> error("Handled above")
             }
         }
+        result.flushSkills(absoluteIndex)
         index++
+    }
+    pendingSkills.values.forEach { body ->
+        result += ChatMessage(ChatRole.SYSTEM, "Загруженные инструкции включённого навыка:\n$body")
     }
     return result
 }
