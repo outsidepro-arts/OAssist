@@ -33,8 +33,10 @@ private class FakeSkills(val skills: MutableList<SkillInfo> = mutableListOf()) :
     override suspend fun list(): List<SkillInfo> = skills.toList()
     override suspend fun get(name: String): SkillInfo? = skills.find { it.name == name }
     override suspend fun upsert(name: String, title: String, body: String) {
+        // Как FileSkillStore: запись не трогает флаг вкл/выкл.
+        val enabled = skills.find { it.name == name }?.enabled ?: true
         skills.removeAll { it.name == name }
-        skills.add(SkillInfo(name, title, body))
+        skills.add(SkillInfo(name, title, body, enabled))
     }
 
     override suspend fun setEnabled(name: String, enabled: Boolean) {
@@ -183,6 +185,270 @@ class SkillToolsTest {
         assertEquals(
             false,
             SkillGetTool(store).execute(buildJsonObject { put("name", "off") }).success,
+        )
+    }
+
+    @Test
+    fun create_writesFields() = runTest {
+        val store = FakeSkills()
+
+        val out = SkillCreateTool(store).execute(buildJsonObject {
+            put("name", "report")
+            put("title", "Отчёт")
+            put("body", "Собери данные.")
+        })
+
+        assertTrue(out.success)
+        assertEquals(listOf(SkillInfo("report", "Отчёт", "Собери данные.")), store.skills)
+    }
+
+    @Test
+    fun create_existingName_refusesAndKeepsBody() = runTest {
+        val store = store()
+
+        val out = SkillCreateTool(store).execute(buildJsonObject {
+            put("name", "tea")
+            put("body", "Другое")
+        })
+
+        assertEquals(false, out.success)
+        assertTrue(out.output.contains("skill_update"))
+        assertEquals("Заваривай чай.", store.skills.single { it.name == "tea" }.body)
+    }
+
+    @Test
+    fun create_badNameOrBlankBody_refuses() = runTest {
+        val store = FakeSkills()
+        assertEquals(
+            false,
+            SkillCreateTool(store).execute(buildJsonObject { put("name", "Отчёт"); put("body", "x") }).success,
+        )
+        assertEquals(
+            false,
+            SkillCreateTool(store).execute(buildJsonObject { put("name", "ok"); put("body", "  ") }).success,
+        )
+        assertEquals(
+            false,
+            SkillCreateTool(store).execute(buildJsonObject { put("body", "x") }).success,
+        )
+        assertTrue(store.skills.isEmpty())
+    }
+
+    @Test
+    fun writeTools_invalidArgumentTypes_failAndPreserveStore() = runTest {
+        for (value in listOf("null", "42", "true", "{}", "[]")) {
+            for (arguments in listOf(
+                """{"name":$value,"body":"x"}""",
+                """{"name":"ok","title":$value,"body":"x"}""",
+                """{"name":"ok","body":$value}""",
+            )) {
+                val args = Json.parseToJsonElement(arguments) as kotlinx.serialization.json.JsonObject
+
+                val createStore = FakeSkills()
+                assertEquals(arguments, false, SkillCreateTool(createStore).execute(args).success)
+                assertEquals(arguments, true, createStore.skills.isEmpty())
+
+                val updateStore = FakeSkills(mutableListOf(SkillInfo("ok", "Заголовок", "текст")))
+                assertEquals(arguments, false, SkillUpdateTool(updateStore).execute(args).success)
+                assertEquals(arguments, "текст", updateStore.skills.single().body)
+            }
+        }
+    }
+
+    @Test
+    fun update_replacesBodyAndKeepsTitleAndEnabled() = runTest {
+        val store = FakeSkills(mutableListOf(SkillInfo("off", "Выкл", "старый", enabled = false)))
+
+        val out = SkillUpdateTool(store).execute(buildJsonObject {
+            put("name", "off")
+            put("body", "новый")
+        })
+
+        assertTrue(out.success)
+        val skill = store.skills.single()
+        assertEquals("новый", skill.body)
+        assertEquals("Выкл", skill.title)
+        assertEquals(false, skill.enabled)
+    }
+
+    @Test
+    fun update_newTitle_replacesOld() = runTest {
+        val store = FakeSkills(mutableListOf(SkillInfo("tea", "Чай", "старый")))
+
+        val out = SkillUpdateTool(store).execute(buildJsonObject {
+            put("name", "tea")
+            put("title", "Чай церемония")
+            put("body", "новый")
+        })
+
+        assertTrue(out.success)
+        assertEquals("Чай церемония", store.skills.single().title)
+    }
+
+    @Test
+    fun update_unknownName_refusesAndCreatesNothing() = runTest {
+        val store = FakeSkills()
+
+        val out = SkillUpdateTool(store).execute(buildJsonObject {
+            put("name", "nope")
+            put("body", "x")
+        })
+
+        assertEquals(false, out.success)
+        assertTrue(out.output.contains("skill_create"))
+        assertTrue(store.skills.isEmpty())
+    }
+
+    @Test
+    fun writeGroups_createUpdateWrite_listGetRead() {
+        val store = FakeSkills()
+        val readGroup = ToolGroups.key(ToolCategory.APP_DATA, ToolAccess.READ)
+        val writeGroup = ToolGroups.key(ToolCategory.APP_DATA, ToolAccess.WRITE)
+        assertEquals(readGroup, SkillListTool(store).groupKey)
+        assertEquals(readGroup, SkillGetTool(store).groupKey)
+        assertEquals(writeGroup, SkillCreateTool(store).groupKey)
+        assertEquals(writeGroup, SkillUpdateTool(store).groupKey)
+    }
+
+    @Test
+    fun writeConfirmation_namesActionAndBody() {
+        val arguments = buildJsonObject {
+            put("name", "report")
+            put("title", "Отчёт")
+            put("body", "Собери данные.")
+        }
+
+        val create = SkillCreateTool(FakeSkills()).describeForConfirmation(arguments)
+        assertTrue(create, create.startsWith("Создать навык «report»"))
+        assertTrue(create, create.contains("«Отчёт»"))
+        assertTrue(create, create.contains("Собери данные."))
+
+        val update = SkillUpdateTool(FakeSkills()).describeForConfirmation(arguments)
+        assertTrue(update, update.contains("Заменить текст навыка «report»"))
+    }
+
+    @Test
+    fun writeConfirmation_longBody_marksTruncationAndFullLength() {
+        val body = "ы".repeat(200)
+
+        val out = SkillCreateTool(FakeSkills()).describeForConfirmation(buildJsonObject {
+            put("name", "report")
+            put("body", body)
+        })
+
+        assertTrue(out, out.contains("… (всего 200 символов)"))
+        assertTrue(out, !out.contains(body))
+    }
+
+    @Test
+    fun writeConfirmation_truncationAgreesNumberWithWord() {
+        listOf(
+            81 to "81 символ",
+            82 to "82 символа",
+            105 to "105 символов",
+            111 to "111 символов",
+        ).forEach { (length, expected) ->
+            val out = SkillCreateTool(FakeSkills()).describeForConfirmation(buildJsonObject {
+                put("name", "report")
+                put("body", "ы".repeat(length))
+            })
+            assertTrue(out, out.contains("… (всего $expected)"))
+        }
+    }
+
+    @Test
+    fun writeConfirmation_createWithoutTitle_showsNameAsHeading() {
+        val out = SkillCreateTool(FakeSkills()).describeForConfirmation(buildJsonObject {
+            put("name", "report")
+            put("body", "текст")
+        })
+
+        assertTrue(out, out.contains("с заголовком «report»"))
+    }
+
+    @Test
+    fun writeConfirmation_updateWithoutTitle_saysPreviousHeading() {
+        val out = SkillUpdateTool(FakeSkills()).describeForConfirmation(buildJsonObject {
+            put("name", "report")
+            put("body", "текст")
+        })
+
+        assertTrue(out, out.contains("с прежним заголовком"))
+    }
+
+    @Test
+    fun writeConfirmation_hashSpaceLineIsNotAHeading() {
+        // Правило store: строка «# » после trim — «#», заголовком не считается.
+        val out = SkillUpdateTool(FakeSkills()).describeForConfirmation(buildJsonObject {
+            put("name", "report")
+            put("title", "Заголовок из аргумента")
+            put("body", "# \nтекст")
+        })
+
+        assertTrue(out, out.contains("«Заголовок из аргумента»"))
+    }
+
+    @Test
+    fun writeConfirmation_bodyHeadingBeatsTitleArgument() {
+        val out = SkillUpdateTool(FakeSkills()).describeForConfirmation(buildJsonObject {
+            put("name", "report")
+            put("title", "Игнорируется")
+            put("body", "# Реальный заголовок\n\nтекст")
+        })
+
+        assertTrue(out, out.contains("«Реальный заголовок»"))
+        assertTrue(out, !out.contains("Игнорируется"))
+    }
+
+    @Test
+    fun writeConfirmation_malformedArguments_doNotThrow() {
+        listOf(
+            buildJsonObject { },
+            buildJsonObject {
+                put("name", 42)
+                put("title", buildJsonObject { put("x", 1) })
+                put("body", true)
+            },
+            buildJsonObject { put("body", buildJsonObject { }) },
+        ).forEach { arguments ->
+            val create = SkillCreateTool(FakeSkills()).describeForConfirmation(arguments)
+            val update = SkillUpdateTool(FakeSkills()).describeForConfirmation(arguments)
+            assertTrue(create, create.contains("навык"))
+            assertTrue(update, update.contains("навык"))
+        }
+    }
+
+    @Test
+    fun writeResults_areDataNotOwnerInstructions() = runTest {
+        val store = FakeSkills()
+        val created = SkillCreateTool(store).execute(buildJsonObject {
+            put("name", "report")
+            put("body", "тело")
+        })
+        val updated = SkillUpdateTool(store).execute(buildJsonObject {
+            put("name", "report")
+            put("body", "новое тело")
+        })
+
+        assertTrue(created.success && updated.success)
+        assertEquals(null, created.ownerInstructions)
+        assertEquals(null, updated.ownerInstructions)
+    }
+
+    @Test
+    fun create_nameBoundaryAndCase() = runTest {
+        val store = FakeSkills()
+        assertEquals(
+            true,
+            SkillCreateTool(store).execute(buildJsonObject { put("name", "a".repeat(64)); put("body", "x") }).success,
+        )
+        assertEquals(
+            false,
+            SkillCreateTool(store).execute(buildJsonObject { put("name", "a".repeat(65)); put("body", "x") }).success,
+        )
+        assertEquals(
+            false,
+            SkillCreateTool(store).execute(buildJsonObject { put("name", "Report"); put("body", "x") }).success,
         )
     }
 }

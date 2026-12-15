@@ -93,6 +93,8 @@ object ToolCatalog {
         MessageUnpinTool(),
         SkillListTool(skills),
         SkillGetTool(skills),
+        SkillCreateTool(skills),
+        SkillUpdateTool(skills),
         ShellExecTool(priv),
         ShellGetSettingTool(priv, actions.settingsAccess),
         ShellPutSettingTool(priv, actions.settingsAccess),

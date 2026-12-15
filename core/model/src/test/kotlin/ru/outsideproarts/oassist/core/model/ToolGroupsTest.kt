@@ -68,6 +68,17 @@ class ToolGroupsTest {
     }
 
     @Test
+    fun `создание и правка навыков — запись данных приложения`() {
+        listOf("skill_create", "skill_update").forEach {
+            assertTrue("тул $it не в knownToolNames", it in ToolGroups.knownToolNames)
+            assertEquals(
+                ToolGroups.key(ToolCategory.APP_DATA, ToolAccess.WRITE),
+                ToolGroups.groupOf(it),
+            )
+        }
+    }
+
+    @Test
     fun `неизвестный тул — fail-closed`() {
         assertEquals(ToolGroups.UNKNOWN, ToolGroups.groupOf("no_such_tool"))
     }

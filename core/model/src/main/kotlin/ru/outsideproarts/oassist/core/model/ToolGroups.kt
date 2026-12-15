@@ -91,6 +91,7 @@ object ToolGroups {
         "call_log_list",
         "memory_get", "skill_list", "skill_get",
         "memory_put", "memory_forget",
+        "skill_create", "skill_update",
         "message_pin", "message_unpin",
         "notify_list",
         "notify_open", "notify_clear",
@@ -119,8 +120,9 @@ object ToolGroups {
         "call_log_list" -> key(ToolCategory.CALL_LOG, ToolAccess.READ)
         "memory_get", "skill_list", "skill_get" ->
             key(ToolCategory.APP_DATA, ToolAccess.READ)
-        "memory_put", "memory_forget", "message_pin", "message_unpin" ->
-            key(ToolCategory.APP_DATA, ToolAccess.WRITE)
+        "memory_put", "memory_forget", "message_pin", "message_unpin",
+        "skill_create", "skill_update",
+        -> key(ToolCategory.APP_DATA, ToolAccess.WRITE)
         "notify_list" -> key(ToolCategory.NOTIFICATIONS, ToolAccess.READ)
         "notify_open", "notify_clear" ->
             key(ToolCategory.NOTIFICATIONS, ToolAccess.WRITE)

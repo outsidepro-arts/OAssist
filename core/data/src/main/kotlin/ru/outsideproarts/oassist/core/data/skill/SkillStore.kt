@@ -22,6 +22,8 @@ private val Context.skillConfigDataStore by preferencesDataStore(name = "skill_c
  */
 interface SkillStore {
     suspend fun list(): List<SkillInfo>
+
+    /** `null` — навыка нет либо его тело пустое; ошибка чтения существующего файла — исключение, а не «нет». */
     suspend fun get(name: String): SkillInfo?
     suspend fun upsert(name: String, title: String, body: String)
     suspend fun setEnabled(name: String, enabled: Boolean)
@@ -50,10 +52,21 @@ class FileSkillStore internal constructor(
             prefs[booleanPreferencesKey(KEY_PREFIX + name)] ?: true
         }.first()
 
-    private fun readSkill(skillDir: File, enabled: Boolean): SkillInfo? {
+    /**
+     * Навык из папки. [tolerateReadErrors] — только для каталога [list]: отдельный
+     * нечитаемый навык не должен ломать обход. [get] различает «нет» (null) и
+     * «есть, но не читается» (исключение): иначе запись по «нет» молча затёрла бы
+     * существующий навык при временной ошибке чтения.
+     */
+    private fun readSkill(skillDir: File, enabled: Boolean, tolerateReadErrors: Boolean): SkillInfo? {
         val file = File(skillDir, SkillInfo.FILE_NAME)
         if (!file.exists()) return null
-        val body = runCatching { file.readText().trim() }.getOrNull() ?: return null
+        val body = try {
+            file.readText().trim()
+        } catch (error: Exception) {
+            if (tolerateReadErrors) return null
+            throw error
+        }
         if (body.isEmpty()) return null
         val title = body.lineSequence()
             .map { it.trim() }
@@ -69,7 +82,7 @@ class FileSkillStore internal constructor(
             dir().listFiles { f -> f.isDirectory }?.toList().orEmpty()
         }.getOrElse { emptyList() }
         return dirs.mapNotNull { skillDir ->
-            readSkill(skillDir, isEnabled(skillDir.name))
+            readSkill(skillDir, isEnabled(skillDir.name), tolerateReadErrors = true)
         }.sortedBy { it.name }
     }
 
@@ -77,7 +90,7 @@ class FileSkillStore internal constructor(
         if (!SkillInfo.NAME_PATTERN.matches(name)) return null
         val skillDir = skillDir(name)
         if (!skillDir.isDirectory) return null
-        return readSkill(skillDir, isEnabled(name))
+        return readSkill(skillDir, isEnabled(name), tolerateReadErrors = false)
     }
 
     override suspend fun upsert(name: String, title: String, body: String) {

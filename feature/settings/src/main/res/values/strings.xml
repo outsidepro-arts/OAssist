@@ -436,6 +436,10 @@
     <string name="tool_skill_list_desc">Включённые навыки агента</string>
     <string name="tool_skill_get_title">Чтение навыка</string>
     <string name="tool_skill_get_desc">Полный текст навыка по имени</string>
+    <string name="tool_skill_create_title">Создание навыка</string>
+    <string name="tool_skill_create_desc">Новый навык с именем и текстом процедуры</string>
+    <string name="tool_skill_update_title">Правка навыка</string>
+    <string name="tool_skill_update_desc">Замена текста существующего навыка</string>
 
     <!-- Промпт режима -->
     <string name="mode_prompt_placeholders">Плейсхолдеры: {locale} {time} {device} {memory} {skills} {screen_context} {shared_content} {steps_limit}. Память, навыки и экран подключаются соответствующими плейсхолдерами. {steps_limit} — сколько шагов с инструментами доступно за каждый ход (текущий лимит из настроек инструментов; «без ограничений», если лимит снят). Контент Share сопровождает просьбу. Общие правила доверия действуют и для своего промпта. Пустое поле при сохранении заполняется промптом по умолчанию.</string>
