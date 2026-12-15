@@ -43,6 +43,13 @@ interface SpeechHandle {
     /** Объявление нарратива — всегда через экранный чтец, независимо от канала ответа. */
     fun announceToScreenReader(text: String)
 
+    /** Каталоги для «Настроек режима»: дефолты пустые (фейки в тестах их не реализуют). */
+    suspend fun availableVoices(enginePackage: String?): List<VoiceInfo> = emptyList()
+
+    suspend fun availableEngines(): List<TtsEngineInfo> = emptyList()
+
+    fun availableRecognitionServices(): List<RecognitionServiceInfo> = emptyList()
+
     companion object {
         @Volatile
         private var instance: SpeechHandle? = null

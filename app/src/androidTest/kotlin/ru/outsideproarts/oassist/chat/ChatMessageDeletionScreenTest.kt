@@ -10,12 +10,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
@@ -68,8 +70,7 @@ class ChatMessageDeletionScreenTest {
                 compose.waitUntil(10_000) { vm.turnStore.size == 2 }
                 // Пузыри ленты: [вы 1, ответ 1, вы 2, ответ 2] — удаляем второй ход.
                 awaitActionMenus(4)
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[2]
-                    .performClick()
+                compose.openMessageActions(2)
                 compose.onNodeWithText(context.getString(UiR.string.msg_action_delete)).performClick()
                 compose.onNodeWithText(context.getString(UiR.string.msg_delete_confirm)).performClick()
                 compose.waitUntil(10_000) {
@@ -96,8 +97,7 @@ class ChatMessageDeletionScreenTest {
                 open("Source")
                 compose.waitUntil(10_000) { vm.turnStore.size == 2 }
                 awaitActionMenus(4)
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[0]
-                    .performClick()
+                compose.openMessageActions(0)
                 compose.onNodeWithText(context.getString(UiR.string.msg_action_rollback)).performClick()
                 compose.onNodeWithText(context.getString(UiR.string.msg_rollback_confirm)).performClick()
                 compose.waitUntil(10_000) {
@@ -110,8 +110,7 @@ class ChatMessageDeletionScreenTest {
                 // На последнем ходе откат скрыт: после него стирать нечего.
                 // Пузыри ленты: [вы 1, ответ 1, вы 3, ответ 3].
                 awaitActionMenus(4)
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[3]
-                    .performClick()
+                compose.openMessageActions(3)
                 compose.onAllNodesWithText(context.getString(UiR.string.msg_action_rollback)).assertCountEquals(0)
             }
         }
@@ -128,8 +127,7 @@ class ChatMessageDeletionScreenTest {
                     // Ход ещё записывается: стирание встаёт в очередь после записи,
                     // лента усекается только после успешного стирания БД.
                     awaitActionMenus(2)
-                    compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[0]
-                        .performClick()
+                    compose.openMessageActions(0)
                     compose.onNodeWithText(context.getString(UiR.string.msg_action_delete)).performClick()
                     compose.onNodeWithText(context.getString(UiR.string.msg_delete_confirm)).performClick()
                     compose.runOnIdle {
@@ -155,8 +153,7 @@ class ChatMessageDeletionScreenTest {
                     "CREATE TRIGGER fail_delete BEFORE DELETE ON turns BEGIN SELECT RAISE(ABORT, 'test abort'); END",
                 )
                 awaitActionMenus(2)
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[0]
-                    .performClick()
+                compose.openMessageActions(0)
                 compose.onNodeWithText(context.getString(UiR.string.msg_action_delete)).performClick()
                 compose.onNodeWithText(context.getString(UiR.string.msg_delete_confirm)).performClick()
                 compose.waitUntil(10_000) {
@@ -178,6 +175,45 @@ class ChatMessageDeletionScreenTest {
     }
 
     /**
+     * Пункты меню действий продублированы Accessibility-действиями, а само меню
+     * открывается удержанием на сообщении (видимой кнопки «⋮» больше нет).
+     * «Озвучить ответ» — видимый пункт меню и рабочее действие.
+     */
+    @Test fun messageActionsMenuOpensByLongPressAndDuplicatesAccessibilityActions() = runBlocking {
+        ChatPersistenceFixture().use { fixture ->
+            val id = fixture.repository.createChat(AssistMode.CHAT, "Source")
+            fixture.repository.appendTurn(id, StoredTurn(userText = "first", answer = "answer first"))
+            fixture.repository.appendTurn(id, StoredTurn(userText = "second", answer = "answer second"))
+            val spoken = mutableListOf<String>()
+            withScreen(fixture, id, "Source", speakSentence = { spoken.add(it) }) { vm, _ ->
+                compose.waitUntil(10_000) { vm.turnStore.size == 2 }
+                awaitActionMenus(4)
+                // Жест: удержание на пузыре ответа первого хода (у него есть и откат).
+                compose.messageActionMenus()[1].performTouchInput { longClick() }
+                val expected = listOf(
+                    context.getString(ChatR.string.chat_speak_answer),
+                    context.getString(UiR.string.msg_action_delete),
+                    context.getString(UiR.string.msg_action_rollback),
+                    context.getString(UiR.string.msg_action_regenerate),
+                )
+                expected.forEach { compose.onNodeWithText(it).assertExists() }
+                // Узел тела сообщения несёт имя (текст) и меню, и Accessibility-действия —
+                // один и тот же набор пунктов.
+                val body = compose.messageActionBodies()[1].fetchSemanticsNode()
+                assertEquals(
+                    "answer first",
+                    body.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text,
+                )
+                val customLabels = body.config[SemanticsActions.CustomActions].map { action -> action.label }
+                assertEquals(expected, customLabels)
+                // «Озвучить ответ» из меню проговаривает текст ответа.
+                compose.onNodeWithText(context.getString(ChatR.string.chat_speak_answer)).performClick()
+                compose.runOnIdle { assertEquals("answer first", spoken.joinToString(" ")) }
+            }
+        }
+    }
+
+    /**
      * Дождаться отрисовки пузырей ленты: меню индексируются по дереву, а не по состоянию VM.
      * При таймауте падение описывает фактическое состояние ленты — без него флаки
      * на медленных устройствах не диагностируется.
@@ -186,8 +222,7 @@ class ChatMessageDeletionScreenTest {
         var seen = 0
         try {
             compose.waitUntil(10_000) {
-                seen = compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))
-                    .fetchSemanticsNodes().size
+                seen = compose.messageActionMenus().fetchSemanticsNodes().size
                 seen == count
             }
         } catch (timeout: Throwable) {
@@ -223,6 +258,7 @@ class ChatMessageDeletionScreenTest {
         id: String?,
         title: String,
         releasePending: () -> Unit = {},
+        speakSentence: ((String) -> Unit)? = null,
         action: (ChatSessionViewModel, MutableList<List<ChatMessage>>) -> Unit,
     ) {
         val previousRepository = checkNotNull(ChatHandle.get())
@@ -247,6 +283,7 @@ class ChatMessageDeletionScreenTest {
                         ChatScreen(
                             viewModel = vm,
                             soundEnabled = false,
+                            speakSentence = speakSentence,
                             sendMessage = { _, text, history, _, callback, pinCallback ->
                                 requests.add(history)
                                 val agent = AgentLoop(client, diagnostics = ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics)

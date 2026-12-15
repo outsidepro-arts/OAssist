@@ -160,6 +160,13 @@ private val sessionTurnsLock = Any()
 
     private val overlayHideMutex = kotlinx.coroutines.sync.Mutex()
 
+    /** Состояние видимости панели: жесты агента, экраны главного окна, вызов ассистента. */
+    private val appScreenHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val panelVisibility = OverlayPanelVisibility(
+        postDelayed = { action, delayMs -> appScreenHandler.postDelayed(action, delayMs) },
+        cancel = { appScreenHandler.removeCallbacks(it) },
+    )
+
     /** Сериализует обработку onStartCommand: порядок интентов сохраняется при асинхронном конфиге. */
     private val startCommandMutex = kotlinx.coroutines.sync.Mutex()
 
@@ -168,15 +175,24 @@ private val sessionTurnsLock = Any()
         override suspend fun <T> withOverlayHidden(block: suspend () -> T): T {
             overlayHideMutex.lock()
             try {
-                withContext(Dispatchers.Main) { setOverlayVisible(false) }
+                withContext(Dispatchers.Main) {
+                    panelVisibility.hiddenForGesture = true
+                    updateOverlayVisibility()
+                }
                 return block()
             } finally {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
-                    setOverlayVisible(true)
+                    panelVisibility.hiddenForGesture = false
+                    updateOverlayVisibility()
                 }
                 overlayHideMutex.unlock()
             }
         }
+    }
+
+    /** Панель видима, пока её не держит скрытой ни одна из причин. */
+    private fun updateOverlayVisibility() {
+        setOverlayVisible(panelVisibility.visible)
     }
 
     private fun setOverlayVisible(visible: Boolean) {
@@ -203,6 +219,7 @@ private val sessionTurnsLock = Any()
         super.onCreate()
         ensureChannel()
         ru.outsideproarts.oassist.core.agent.OverlayControl.register(overlayControlImpl)
+        application.registerActivityLifecycleCallbacks(appScreenCallbacks)
         // Живое зеркало истории: стирание из истории чата не должно всплывать
         // в контексте следующего хода сессии. Стирание точечное, по id ходов:
         // идущий ход (пока не записан) не затрагивается.
@@ -337,9 +354,20 @@ private val sessionTurnsLock = Any()
                 stopActions()
                 return
             }
+            CMD_SETTINGS -> {
+                openModeSettings()
+                return
+            }
+            CMD_OPEN_CHAT -> {
+                openAssistantChat()
+                return
+            }
         }
         val session = capturedSession ?: AssistSessionStore.getOrCreate()
         ownedSession = session
+        // Явный вызов ассистента показывает панель, даже поверх экранов приложения.
+        panelVisibility.pinnedByInvocation = true
+        updateOverlayVisibility()
         if (!sessionActive) {
             if (showOverlay && !Settings.canDrawOverlays(this)) {
                 hintText = getString(R.string.assistant_no_overlay)
@@ -369,6 +397,8 @@ private val sessionTurnsLock = Any()
         notificationUpdates.close()
         pendingSttStart.cancel()
         ru.outsideproarts.oassist.core.agent.OverlayControl.unregister(overlayControlImpl)
+        application.unregisterActivityLifecycleCallbacks(appScreenCallbacks)
+        appScreenHandler.removeCallbacksAndMessages(null)
         ru.outsideproarts.oassist.core.data.chat.ChatHandle.get()?.onTurnsDeleted = { _, _ -> }
         ru.outsideproarts.oassist.core.data.chat.ChatHandle.get()?.onTurnPinned = { _, _, _, _, _ -> }
         execute(voiceFlow.onClose())
@@ -519,15 +549,26 @@ private val sessionTurnsLock = Any()
             getString(R.string.assistant_close),
             commandIntent(CMD_CLOSE),
         ).build()
+        // Тап по телу уведомления — главное окно с диалогом ассистента (настройки
+        // режима доступны там из меню «Ещё»); кнопка «Настройки режима» — прямой
+        // путь, она последней: на устройствах, где помещаются только три действия,
+        // кнопка отсекается, тап остаётся.
+        val settingsAction = Notification.Action.Builder(
+            android.R.drawable.ic_menu_manage,
+            getString(ru.outsideproarts.oassist.core.ui.R.string.ui_mode_settings),
+            commandIntent(CMD_SETTINGS),
+        ).build()
         val builder = Notification.Builder(this, SESSION_CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
+            .setContentIntent(commandIntent(CMD_OPEN_CHAT))
             .addAction(micAction)
             .addAction(sendAction)
             .addAction(closeAction)
+            .addAction(settingsAction)
         if (pendingPerm != null) {
             builder.addAction(
                 Notification.Action.Builder(
@@ -1098,6 +1139,75 @@ private val sessionTurnsLock = Any()
         SentenceSplitter.splitSentences(text).forEach { speech?.speak(it) }
     }
 
+    /**
+     * «Настройки режима» из панели/уведомления: главное приложение открывает
+     * mode_config/ASSISTANT (extra стартового Intent — см. AppNavigation).
+     * Панель следует видимости главного окна (см. [appScreenCallbacks]) и
+     * возвращается, когда окно уходит с экрана; сессия и идущий ход не прерываются.
+     */
+    private fun openModeSettings() {
+        startMain { extra ->
+            extra.putExtra(
+                ru.outsideproarts.oassist.core.model.AppNavigation.EXTRA_OPEN_MODE_CONFIG,
+                ru.outsideproarts.oassist.core.model.AssistMode.ASSISTANT.name,
+            )
+        }
+    }
+
+    /** Тап по уведомлению: главное окно на вкладке чата с диалогом ассистента. */
+    private fun openAssistantChat() {
+        startMain { extra ->
+            extra.putExtra(ru.outsideproarts.oassist.core.model.AppNavigation.EXTRA_OPEN_ASSISTANT_CHAT, true)
+        }
+    }
+
+    /**
+     * Уход в главное окно (extra-контракт — см. AppNavigation). Пин принудительного
+     * показа панели снимается только при успешном уходе: при сбое запуска панель
+     * остаётся, как и была.
+     */
+    private fun startMain(extra: (android.content.Intent) -> Unit) {
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ?: return
+        extra(launch)
+        if (runCatching { startActivity(launch) }.isSuccess) {
+            panelVisibility.pinnedByInvocation = false
+            updateOverlayVisibility()
+        }
+    }
+
+    /**
+     * Видимость панели следует главному окну: окно на экране — панель скрыта
+     * (не перекрывает свои экраны), окно ушло — панель возвращается. Главное окно
+     * узнаём компонентом launcher-интента: ссылки на класс из app-модуля у feature
+     * нет. Возврат панели отложен: при повороте старый экземпляр останавливается
+     * до запуска нового, панель не должна мигать между ними.
+     */
+    private val appScreenCallbacks = object : android.app.Application.ActivityLifecycleCallbacks {
+        override fun onActivityStarted(activity: android.app.Activity) {
+            if (activity.componentName != appScreenComponent) return
+            panelVisibility.appScreenStarted(activity)
+            updateOverlayVisibility()
+        }
+
+        override fun onActivityStopped(activity: android.app.Activity) {
+            if (activity.componentName != appScreenComponent) return
+            // Возврат панели отложен и отменяется стартом нового экземпляра окна.
+            panelVisibility.appScreenStopped(activity) { updateOverlayVisibility() }
+        }
+
+        override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
+        override fun onActivityResumed(activity: android.app.Activity) {}
+        override fun onActivityPaused(activity: android.app.Activity) {}
+        override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
+        override fun onActivityDestroyed(activity: android.app.Activity) {}
+    }
+
+    private val appScreenComponent: android.content.ComponentName? by lazy {
+        packageManager.getLaunchIntentForPackage(packageName)?.component
+    }
+
     private fun addOverlay() {
         if (overlayView != null) return
         if (!Settings.canDrawOverlays(this)) return
@@ -1156,6 +1266,7 @@ private val sessionTurnsLock = Any()
                             onMicToggle = { execute(voiceFlow.onPlayPause()) },
                             onClose = { stopSelf() },
                             onSpeakAnswer = ::onSpeakAnswer,
+                            onOpenModeSettings = ::openModeSettings,
                             onInputFocusChanged = { focused ->
                                 inputFocused = focused
                                 refreshOverlayFocusable()
@@ -1228,5 +1339,7 @@ private val sessionTurnsLock = Any()
         const val CMD_CLOSE = "close"
         const val CMD_REPLY = "reply"
         const val CMD_STOP = "stop"
+        const val CMD_SETTINGS = "settings"
+        const val CMD_OPEN_CHAT = "open_chat"
     }
 }

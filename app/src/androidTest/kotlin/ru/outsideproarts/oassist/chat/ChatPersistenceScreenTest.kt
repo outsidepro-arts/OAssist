@@ -2,6 +2,7 @@ package ru.outsideproarts.oassist.chat
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -364,6 +366,90 @@ class ChatPersistenceScreenTest {
         }
     }
 
+    /** Accessibility-действия строки списка чатов: переименовать и удалить. */
+    @Test fun chatRowExposesRenameAndDeleteAccessibilityActions() = runBlocking {
+        ChatPersistenceFixture().use { fixture ->
+            fixture.repository.createChat(AssistMode.CHAT, "Apple")
+            withScreen(fixture, null, "") { _, _ ->
+                compose.onNodeWithContentDescription(context.getString(ChatR.string.chat_open_list)).performClick()
+                compose.waitUntil(10_000) { compose.onAllNodes(chatRowMatcher("Apple")).fetchSemanticsNodes().size == 1 }
+                val actions = compose.onNode(chatRowMatcher("Apple")).fetchSemanticsNode()
+                    .config[SemanticsActions.CustomActions]
+                    .map { action -> action.label }
+                assertEquals(
+                    listOf(
+                        context.getString(UiR.string.chats_action_rename),
+                        context.getString(UiR.string.chats_action_delete),
+                    ),
+                    actions,
+                )
+            }
+        }
+    }
+
+    /**
+     * Тап по сессионному уведомлению ассистента: главное окно открывает диалог
+     * ассистента — тот же, что и строка ассистента в шторке.
+     */
+    @Test fun notificationRequestOpensAssistantChat() = runBlocking {
+        ChatPersistenceFixture().use { fixture ->
+            withScreen(fixture, null, "Draft", openAssistantChat = true) { vm, _ ->
+                compose.waitUntil(10_000) {
+                    vm.chatId == ChatRepository.ASSISTANT_CHAT_ID && vm.chatKind == ChatKind.ASSISTANT
+                }
+                compose.runOnIdle {
+                    assertEquals(ChatRepository.ASSISTANT_CHAT_ID, vm.chatId)
+                    assertEquals(ChatKind.ASSISTANT, vm.chatKind)
+                }
+            }
+        }
+    }
+
+    /**
+     * Меню «Ещё» в шапке: «Удалить чат»/«Сохранить чат» — по состоянию диалога
+     * (сохранённый чат, закреплённый ассистент — без обоих), «Настройки режима» —
+     * постоянный пункт, открывающий режим текущего чата.
+     */
+    @Test fun headerMoreMenuHoldsDeleteAndModeSettingsForSavedChat() = runBlocking {
+        val requestedModes = mutableListOf<AssistMode>()
+        ChatPersistenceFixture().use { fixture ->
+            val id = fixture.repository.createChat(AssistMode.CHAT, "Saved")
+            fixture.repository.appendTurn(id, StoredTurn(userText = "first", answer = "answer first"))
+            withScreen(fixture, id, "Saved", onOpenModeSettings = { requestedModes.add(it) }) { vm, _ ->
+                compose.waitUntil(10_000) { vm.turnStore.size == 1 }
+                compose.onNodeWithContentDescription(context.getString(UiR.string.ui_more)).performClick()
+                // Сохранённый чат: доступно удаление, сохранять нечего.
+                compose.onNodeWithText(context.getString(ChatR.string.chat_delete_current)).assertExists()
+                compose.onNodeWithText(context.getString(ChatR.string.chat_save)).assertDoesNotExist()
+                compose.onNodeWithText(context.getString(UiR.string.ui_mode_settings)).performClick()
+                compose.runOnIdle { assertEquals(listOf(AssistMode.CHAT), requestedModes) }
+                // Закреплённый ассистент: сохранять/удалять нельзя и при сообщениях.
+                vm.chatKind = ChatKind.ASSISTANT
+                compose.onNodeWithContentDescription(context.getString(UiR.string.ui_more)).performClick()
+                compose.onNodeWithText(context.getString(ChatR.string.chat_save)).assertDoesNotExist()
+                compose.onNodeWithText(context.getString(ChatR.string.chat_delete_current)).assertDoesNotExist()
+                compose.onNodeWithText(context.getString(UiR.string.ui_mode_settings)).performClick()
+                compose.runOnIdle {
+                    assertEquals(listOf(AssistMode.CHAT, AssistMode.ASSISTANT), requestedModes)
+                }
+            }
+        }
+    }
+
+    /** Меню «Ещё» несохранённого черновика: доступно сохранение, удаления нет. */
+    @Test fun headerMoreMenuHoldsSaveForUnsavedDraft() = runBlocking {
+        ChatPersistenceFixture().use { fixture ->
+            withScreen(fixture, null, "Draft") { vm, _ ->
+                vm.autoSaveChats = false
+                send("draft message")
+                compose.waitUntil(10_000) { vm.messages.isNotEmpty() && vm.chatId == null }
+                compose.onNodeWithContentDescription(context.getString(UiR.string.ui_more)).performClick()
+                compose.onNodeWithText(context.getString(ChatR.string.chat_save)).assertExists()
+                compose.onNodeWithText(context.getString(ChatR.string.chat_delete_current)).assertDoesNotExist()
+            }
+        }
+    }
+
     private fun selectSort(label: String) {
         compose.onNodeWithContentDescription(context.getString(UiR.string.chats_sort_label)).performClick()
         compose.onNodeWithText(label).performClick()
@@ -385,11 +471,8 @@ class ChatPersistenceScreenTest {
     private fun deleteFromDrawer(title: String) {
         val row = chatRowMatcher(title)
         compose.waitUntil(10_000) { compose.onAllNodes(row).fetchSemanticsNodes().size == 1 }
-        val titleY = compose.onNode(row).fetchSemanticsNode().boundsInRoot.center.y
-        // Chat items share a semantics parent, so sibling matching also finds other menus.
-        compose.onNode(hasContentDescription(context.getString(UiR.string.chats_menu)) and SemanticsMatcher("beside the chat title") {
-            it.boundsInRoot.top <= titleY && it.boundsInRoot.bottom >= titleY
-        }).performClick()
+        // Удержание на строке открывает меню действий (semantic-двойник жеста).
+        compose.onNode(row).performSemanticsAction(SemanticsActions.OnLongClick)
         compose.onNodeWithText(context.getString(UiR.string.chats_action_delete)).performClick()
         compose.onNodeWithText(context.getString(UiR.string.chats_delete_confirm)).performClick()
     }
@@ -469,6 +552,8 @@ class ChatPersistenceScreenTest {
         id: String?,
         title: String,
         releasePending: () -> Unit = {},
+        openAssistantChat: Boolean = false,
+        onOpenModeSettings: ((AssistMode) -> Unit)? = null,
         action: (ChatSessionViewModel, MutableList<List<ChatMessage>>) -> Unit,
     ) {
         val previousRepository = checkNotNull(ChatHandle.get())
@@ -493,6 +578,8 @@ class ChatPersistenceScreenTest {
                     ChatScreen(
                         viewModel = vm,
                         soundEnabled = false,
+                        openAssistantChat = openAssistantChat,
+                        onOpenModeSettings = onOpenModeSettings,
                         sendMessage = { _, text, history, _, callback, pinCallback ->
                             requests.add(history)
                             val agent = AgentLoop(client, diagnostics = ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics)

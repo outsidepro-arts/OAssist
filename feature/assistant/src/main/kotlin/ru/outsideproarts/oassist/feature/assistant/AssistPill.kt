@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,7 +59,7 @@ import ru.outsideproarts.oassist.core.ui.components.OAssistPanel
 /**
  * Компактная нижняя панель оверлея ассистента: строка ввода + статус; разворот —
  * полный ответ и «Ход работы». Свайп вниз по шапке закрывает (альтернатива — кнопка
- * и CustomAccessibilityAction).
+ * и CustomAccessibilityAction). «Настройки режима» — только в развёрнутой панели.
  */
 @Composable
 fun AssistPill(
@@ -81,6 +82,8 @@ fun AssistPill(
     onInputFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     thinkingContextReduced: Boolean = false,
+    /** Открыть «Настройки режима» (кнопка в шапке). Null — кнопки нет. */
+    onOpenModeSettings: (() -> Unit)? = null,
 ) {
     val title = stringResource(R.string.assistant_title)
     val askLabel = stringResource(R.string.assistant_ask)
@@ -94,6 +97,7 @@ fun AssistPill(
     val speakLabel = stringResource(R.string.assistant_speak_answer)
     val expandLabel = stringResource(R.string.assistant_action_expand)
     val collapseLabel = stringResource(R.string.assistant_action_collapse)
+    val settingsLabel = stringResource(ru.outsideproarts.oassist.core.ui.R.string.ui_mode_settings)
 
     var question by remember { mutableStateOf(TextFieldValue("")) }
     var dragAccum by remember { mutableStateOf(0f) }
@@ -136,6 +140,19 @@ fun AssistPill(
                         .weight(1f)
                         .oassistHeading(),
                 )
+                // «Настройки режима» — только в развёрнутой панели: в свёрнутой
+                // остаются только заголовок, разворот и закрытие.
+                if (onOpenModeSettings != null && expanded) {
+                    IconButton(
+                        onClick = onOpenModeSettings,
+                        modifier = Modifier.oassistTouchTarget(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = settingsLabel,
+                        )
+                    }
+                }
                 IconButton(
                     onClick = { onExpandedChange(!expanded) },
                     modifier = Modifier

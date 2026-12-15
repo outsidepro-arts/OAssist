@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.Arrangement
@@ -22,8 +23,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +90,7 @@ import ru.outsideproarts.oassist.core.ui.components.VoiceInputStrings
 import ru.outsideproarts.oassist.core.ui.components.rememberChatListScroll
 import ru.outsideproarts.oassist.core.ui.components.rememberVoiceInputController
 import ru.outsideproarts.oassist.core.ui.theme.OAssistTheme
+import ru.outsideproarts.oassist.feature.settings.ModeConfigRoute
 
 private const val SHARE_MAX_IMAGES = 4
 
@@ -269,6 +274,8 @@ private fun ShareFlow(payload: SharePayload) {
     // темы Activity не пересоздаётся, при смерти процесса диалоги закрываются.
     var pendingSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
     var deleteAsk by remember { mutableStateOf(false) }
+    /** Экран «Настройки режима» (MODE SHARE) поверх окна шаринга. */
+    var showModeSettings by rememberSaveable { mutableStateOf(false) }
 
     // Шаблоны промпта — через stringResource (ленивая локаль), не context.getString.
     val templates = SharePromptTemplates(
@@ -355,7 +362,16 @@ private fun ShareFlow(payload: SharePayload) {
         vm.toasts.collect { toast -> showShareToast(context, toast) }
     }
 
-    if (!vm.inConversation) {
+    // «Настройки режима» — поверх окна шаринга; «Назад» возвращает в разговор.
+    BackHandler(enabled = showModeSettings) {
+        showModeSettings = false
+    }
+    if (showModeSettings) {
+        ModeConfigRoute(
+            mode = ru.outsideproarts.oassist.core.model.AssistMode.SHARE,
+            onBack = { showModeSettings = false },
+        )
+    } else if (!vm.inConversation) {
         ShareChatList(
             payload = payload,
             payloadLoadFailed = vm.payloadLoadFailed,
@@ -440,6 +456,7 @@ private fun ShareFlow(payload: SharePayload) {
             onSaveChat = vm::saveChat,
             onRetryWrites = vm::retryWrites,
             onDeleteChat = { deleteAsk = true },
+            onOpenModeSettings = { showModeSettings = true },
         )
     }
 
@@ -571,6 +588,7 @@ private fun ShareConversation(
     onSaveChat: () -> Unit,
     onRetryWrites: () -> Unit,
     onDeleteChat: () -> Unit,
+    onOpenModeSettings: () -> Unit,
 ) {
     val backLabel = stringResource(R.string.share_back)
     val askLabel = stringResource(R.string.share_ask_label)
@@ -590,6 +608,8 @@ private fun ShareConversation(
     val deleteLabel = stringResource(R.string.share_delete_chat)
 
     val listState = rememberLazyListState()
+    /** Меню «Ещё» в шапке: сохранить/удалить чат, настройки режима. */
+    var moreMenuExpanded by remember { mutableStateOf(false) }
     val scrollState = rememberChatListScroll(
         listState = listState,
         requester = scrollRequester,
@@ -629,12 +649,38 @@ private fun ShareConversation(
                         Text(stringResource(R.string.share_retry_save))
                     }
                 }
-                TextButton(
-                    onClick = if (isSaved) onDeleteChat else onSaveChat,
-                    modifier = Modifier.oassistTouchTarget(),
-                ) {
-                    Text(if (isSaved) deleteLabel else saveLabel)
+            }
+            IconButton(
+                onClick = { moreMenuExpanded = true },
+                modifier = Modifier.oassistTouchTarget(),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.MoreVert,
+                    contentDescription = stringResource(ru.outsideproarts.oassist.core.ui.R.string.ui_more),
+                )
+            }
+            DropdownMenu(
+                expanded = moreMenuExpanded,
+                onDismissRequest = { moreMenuExpanded = false },
+            ) {
+                if (turns.isNotEmpty() || activeUserMsg != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (isSaved) deleteLabel else saveLabel) },
+                        onClick = {
+                            moreMenuExpanded = false
+                            if (isSaved) onDeleteChat() else onSaveChat()
+                        },
+                    )
                 }
+                DropdownMenuItem(
+                    text = {
+                        Text(stringResource(ru.outsideproarts.oassist.core.ui.R.string.ui_mode_settings))
+                    },
+                    onClick = {
+                        moreMenuExpanded = false
+                        onOpenModeSettings()
+                    },
+                )
             }
         }
 

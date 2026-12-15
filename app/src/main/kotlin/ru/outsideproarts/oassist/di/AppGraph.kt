@@ -309,6 +309,9 @@ class AppGraph private constructor(context: Context) {
         override suspend fun modeConfig(mode: ru.outsideproarts.oassist.core.model.AssistMode) =
             data.providers.modeConfig(mode)
 
+        override suspend fun defaultPromptText(mode: ru.outsideproarts.oassist.core.model.AssistMode) =
+            this@AppGraph.defaultPromptText(mode)
+
         override suspend fun providerForMode(mode: ru.outsideproarts.oassist.core.model.AssistMode): ru.outsideproarts.oassist.core.model.ProviderProfile? {
             val config = data.providers.modeConfig(mode)
             return data.providers.observeProviders().first().find { it.id == config.providerId }
@@ -548,6 +551,7 @@ class AppGraph private constructor(context: Context) {
         )
         ru.outsideproarts.oassist.core.agent.AgentFactory.register(agentFactory)
         ru.outsideproarts.oassist.core.data.chat.ChatHandle.register(data.chats)
+        ru.outsideproarts.oassist.core.data.provider.ProvidersHandle.register(data.providers)
         ru.outsideproarts.oassist.core.data.prefs.SettingsHandle.register(data.settings)
         networkMonitor.start()
         ru.outsideproarts.oassist.core.net.NetworkHandle.register(
@@ -576,6 +580,10 @@ class AppGraph private constructor(context: Context) {
             override fun announceToScreenReader(text: String) {
                 speechOutput.announceToScreenReader(text)
             }
+            override suspend fun availableVoices(enginePackage: String?) =
+                speechOutput.availableVoices(enginePackage)
+            override suspend fun availableEngines() = speechOutput.availableEngines()
+            override fun availableRecognitionServices() = recognitionServices.availableServices()
         })
         ru.outsideproarts.oassist.core.speech.VoiceHandle.register(object : ru.outsideproarts.oassist.core.speech.VoiceHandle {
             override fun captureState() = voiceListener.state

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -22,6 +24,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -276,452 +280,464 @@ fun ModeConfigScreen(
     val selectProviderLabel = stringResource(R.string.mode_provider)
     val selectModelLabel = stringResource(R.string.mode_model)
 
+    /** Сохранить конфиг режима — вызывается из фиксированной шапки окна. */
+    fun saveConfig() {
+        // База save: конфиг мог не догрузиться — сохраняем от дефолта.
+        // Риск (как и на master при пустом списке): сохранение до
+        // догрузки перезапишет несекретные extras конфига формой.
+        val base = config ?: ModeConfig.default(mode)
+        onSave(
+            base.copy(
+                providerId = providerId.ifBlank { null },
+                modelId = modelId.ifBlank { null },
+                // Пустое поле при сохранении заполняется промптом
+                // по умолчанию (null — только если дефолт недоступен).
+                initialPrompt = initialPrompt.ifBlank { defaultPromptText.orEmpty() }
+                    .ifBlank { null },
+                assistant = if (mode == AssistMode.ASSISTANT) {
+                    (base.assistant ?: AssistantExtras()).copy(
+                        autoSpeak = autoSpeak,
+                        autoClose = autoClose,
+                        attachScreenshot = attachScreenshot,
+                        continueDialog = continueDialog,
+                        showOverlay = showOverlay,
+                    )
+                } else {
+                    base.assistant
+                },
+                share = if (mode == AssistMode.SHARE) {
+                    (base.share ?: ShareExtras()).copy(
+                        sharedContentAction = sharedAction.ifBlank { null },
+                        showInChat = showInChat,
+                    )
+                } else {
+                    base.share
+                },
+                tts = currentTts,
+                stt = SttConfig(
+                    engine = sttEngine,
+                    language = sttLanguage.ifBlank { SttConfig.DEFAULT.language },
+                    recognizerComponent = sttRecognizerComponent,
+                    bluetoothInput = sttBluetoothInput,
+                ),
+                soundEnabled = soundEnabled,
+                autoSaveChats = autoSaveChats,
+            ),
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(OAssistDimens.ScreenContentPadding),
         verticalArrangement = Arrangement.spacedBy(OAssistDimens.SectionSpacing),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .oassistHeading(),
-        )
-
-        OAssistPanel(title = title) {
-            OAssistSectionHeading(text = selectProviderLabel)
-            ExposedDropdownMenuBox(
-                expanded = providerExpanded,
-                onExpandedChange = { providerExpanded = it },
-            ) {
-                OutlinedTextField(
-                    value = providers.find { it.id == providerId }?.name ?: providerId,
-                    onValueChange = { providerId = it },
-                    label = { Text(selectProviderLabel) },
-                    readOnly = true,
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = providerExpanded) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                        .oassistDropdownClassName(),
-                )
-                ExposedDropdownMenu(
-                    expanded = providerExpanded,
-                    onDismissRequest = { providerExpanded = false },
-                ) {
-                    providers.forEach { p ->
-                        DropdownMenuItem(
-                            text = { Text(p.name) },
-                            onClick = {
-                                providerId = p.id
-                                providerExpanded = false
-                                modelId = ""
-                                onProviderSelected(p.id)
-                            },
-                        )
-                    }
-                }
-            }
-
-            OAssistSectionHeading(text = selectModelLabel)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(OAssistDimens.DenseSpacing),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val modelIdLabel = stringResource(R.string.field_mode_model_id)
-                OutlinedTextField(
-                    value = modelId,
-                    // ID модели — однострочный редактор без автокоррекции:
-                    // клавиатура не должна править идентификатор.
-                    onValueChange = { modelId = it },
-                    label = {
-                        Text(
-                            text = selectModelLabel,
-                            modifier = Modifier.semantics { contentDescription = modelIdLabel },
-                        )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        capitalization = KeyboardCapitalization.None,
-                    ),
-                    placeholder = { Text(stringResource(R.string.mode_model_manual)) },
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(
-                    onClick = {
-                        // Перед открытием пикера подтягиваем свежий каталог выбранного провайдера.
-                        onProviderSelected(providerId)
-                        modelPickerOpen = true
-                    },
-                    modifier = Modifier.oassistTouchTarget(),
-                    enabled = providerId.isNotBlank(),
-                ) {
-                    Text(stringResource(R.string.mode_model_pick))
-                }
-            }
-
-            if (modelPickerOpen) {
-                ModelPickerDialog(
-                    models = models,
-                    isLoading = isLoadingModels,
-                    onRefresh = { onRefreshModels(providerId) },
-                    onPick = {
-                        modelId = it
-                        modelPickerOpen = false
-                    },
-                    onDismiss = { modelPickerOpen = false },
-                )
-            }
-
-            OAssistSectionHeading(text = stringResource(R.string.mode_caps_title))
-            val currentCaps = models.find { it.id == modelId }?.capabilities ?: emptySet()
-            val onState = stringResource(R.string.state_enabled)
-            val offState = stringResource(R.string.state_disabled)
-            ModelCapability.entries.forEach { cap ->
-                val checked = cap in currentCaps
-                val capEnabled = modelId.isNotBlank()
-                OAssistSwitchRow(
-                    checked = checked,
-                    onCheckedChange = { on ->
-                        if (capEnabled) {
-                            onSaveCapabilities(
-                                providerId,
-                                modelId,
-                                if (on) currentCaps + cap else currentCaps - cap,
-                            )
-                        }
-                    },
-                    label = capabilityLabel(cap),
-                    stateLabelOn = onState,
-                    stateLabelOff = offState,
-                    enabled = capEnabled,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(OAssistDimens.DenseSpacing),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedButton(
-                    onClick = { onProbeModel(providerId, modelId) },
-                    modifier = Modifier.oassistTouchTarget(),
-                    enabled = !isProbing && providerId.isNotBlank() && modelId.isNotBlank(),
-                ) {
-                    if (isProbing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.padding(OAssistDimens.DenseSpacing),
-                            strokeWidth = OAssistDimens.HairlineSpacing,
-                        )
-                    } else {
-                        Text(stringResource(R.string.mode_probe))
-                    }
-                }
-                Text(
-                    text = stringResource(R.string.mode_probe_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            OAssistSectionHeading(text = stringResource(R.string.mode_protocol_title))
-            var protocolExpanded by remember { mutableStateOf(false) }
-            val currentProtocol = models.find { it.id == modelId }?.protocol
-            ExposedDropdownMenuBox(
-                expanded = protocolExpanded,
-                onExpandedChange = { protocolExpanded = it },
-            ) {
-                OutlinedTextField(
-                    value = currentProtocol?.let { protocolName(it) } ?: stringResource(R.string.mode_protocol_auto),
-                    onValueChange = {},
-                    label = { Text(stringResource(R.string.mode_protocol_title)) },
-                    readOnly = true,
-                    enabled = modelId.isNotBlank(),
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = protocolExpanded) },
-                    supportingText = { Text(stringResource(R.string.mode_protocol_hint)) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                        .oassistDropdownClassName(),
-                )
-                ExposedDropdownMenu(
-                    expanded = protocolExpanded,
-                    onDismissRequest = { protocolExpanded = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.mode_protocol_auto)) },
-                        onClick = {
-                            if (modelId.isNotBlank()) onSaveProtocol(providerId, modelId, null)
-                            protocolExpanded = false
-                        },
-                    )
-                    ModelProtocol.entries.forEach { p ->
-                        DropdownMenuItem(
-                            text = { Text(protocolName(p)) },
-                            onClick = {
-                                if (modelId.isNotBlank()) onSaveProtocol(providerId, modelId, p)
-                                protocolExpanded = false
-                            },
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OAssistSectionHeading(
-                    text = stringResource(R.string.mode_prompt),
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            val fresh = runCatching { loadDefaultPrompt() }.getOrElse { "" }
-                            defaultPromptText = fresh
-                            initialPrompt = fresh
-                        }
-                    },
-                    modifier = Modifier.oassistTouchTarget(),
-                ) {
-                    Text(stringResource(R.string.mode_prompt_restore))
-                }
-            }
-            OutlinedTextField(
-                value = initialPrompt,
-                onValueChange = { initialPrompt = it },
-                label = { Text(stringResource(R.string.mode_prompt)) },
-                placeholder = { Text(stringResource(R.string.mode_prompt_hint)) },
-                minLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = stringResource(R.string.mode_prompt_placeholders),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            if (mode == AssistMode.ASSISTANT) {
-                OAssistSectionHeading(text = stringResource(R.string.mode_assistant_extras))
-                ModeSwitch(
-                    title = stringResource(R.string.mode_assistant_autospeak),
-                    checked = autoSpeak,
-                    onCheckedChange = { autoSpeak = it },
-                    onState = onState,
-                    offState = offState,
-                )
-                ModeSwitch(
-                    title = stringResource(R.string.mode_assistant_autoclose),
-                    checked = autoClose,
-                    onCheckedChange = { autoClose = it },
-                    onState = onState,
-                    offState = offState,
-                )
-                ModeSwitch(
-                    title = stringResource(R.string.mode_assistant_screenshot),
-                    checked = attachScreenshot,
-                    onCheckedChange = { attachScreenshot = it },
-                    onState = onState,
-                    offState = offState,
-                )
-                ModeSwitch(
-                    title = stringResource(R.string.mode_assistant_continue_dialog),
-                    checked = continueDialog,
-                    onCheckedChange = { continueDialog = it },
-                    onState = onState,
-                    offState = offState,
-                )
-                Text(
-                    text = stringResource(R.string.mode_assistant_continue_dialog_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                ModeSwitch(
-                    title = stringResource(R.string.mode_assistant_show_overlay),
-                    checked = showOverlay,
-                    onCheckedChange = { showOverlay = it },
-                    onState = onState,
-                    offState = offState,
-                )
-                Text(
-                    text = stringResource(R.string.mode_assistant_show_overlay_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (mode == AssistMode.SHARE) {
-                OAssistSectionHeading(text = stringResource(R.string.mode_share_extras))
-                OutlinedTextField(
-                    value = sharedAction,
-                    onValueChange = { sharedAction = it },
-                    label = { Text(stringResource(R.string.mode_share_action)) },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                ModeSwitch(
-                    title = stringResource(R.string.mode_share_show_in_chat),
-                    checked = showInChat,
-                    onCheckedChange = { showInChat = it },
-                    onState = onState,
-                    offState = offState,
-                )
-            }
-
-            TtsSection(
-                channel = ttsChannel,
-                onChannelChange = { ttsChannel = it },
-                engines = engines,
-                enginePackage = ttsEngine,
-                onEngineChange = {
-                    // Имена голосов уникальны только внутри движка: при смене
-                    // движка сохранённый голос и его язык к нему не относятся.
-                    ttsEngine = it
-                    ttsVoice = ""
-                    ttsVoiceLocale = ""
-                },
-                engineExpanded = engineExpanded,
-                onEngineExpandedChange = { engineExpanded = it },
-                voices = voices,
-                voiceLocale = effectiveVoiceLocale,
-                onVoiceLocaleChange = { ttsVoiceLocale = it },
-                localeExpanded = localeExpanded,
-                onLocaleExpandedChange = { localeExpanded = it },
-                voiceName = ttsVoice,
-                onVoiceChange = { ttsVoice = it },
-                rate = ttsRate,
-                onRateChange = { ttsRate = it },
-                pitch = ttsPitch,
-                onPitchChange = { ttsPitch = it },
-                volume = ttsVolume,
-                onVolumeChange = { ttsVolume = it },
-                speakToolCalls = ttsToolCalls,
-                onSpeakToolCallsChange = { ttsToolCalls = it },
-                narrative = ttsNarrative,
-                onNarrativeChange = { ttsNarrative = it },
-                voiceExpanded = voiceExpanded,
-                onVoiceExpandedChange = { voiceExpanded = it },
-                sampleConfig = currentTts,
-                onState = onState,
-                offState = offState,
-            )
-
-            SttSection(
-                engine = sttEngine,
-                onEngineChange = { sttEngine = it },
-                language = sttLanguage,
-                onLanguageChange = { sttLanguage = it },
-                recognizerComponent = sttRecognizerComponent,
-                onRecognizerComponentChange = { sttRecognizerComponent = it },
-                recognitionServices = recognitionServices,
-                onRefreshRecognitionServices = {
-                    recognitionServices = loadRecognitionServices()
-                },
-                bluetoothInput = sttBluetoothInput,
-                onBluetoothInputChange = { sttBluetoothInput = it },
-                onState = onState,
-                offState = offState,
-            )
-
-            OAssistSectionHeading(text = stringResource(R.string.mode_sounds_title))
-            ModeSwitch(
-                title = stringResource(R.string.mode_sounds_enabled),
-                checked = soundEnabled,
-                onCheckedChange = { soundEnabled = it },
-                onState = onState,
-                offState = offState,
-            )
-            Text(
-                text = stringResource(R.string.mode_sounds_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            if (mode == AssistMode.CHAT || mode == AssistMode.SHARE) {
-                OAssistSectionHeading(text = stringResource(R.string.mode_chats_title))
-                ModeSwitch(
-                    title = stringResource(R.string.mode_chats_autosave),
-                    checked = autoSaveChats,
-                    onCheckedChange = { autoSaveChats = it },
-                    onState = onState,
-                    offState = offState,
-                )
-                Text(
-                    text = stringResource(R.string.mode_chats_autosave_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
+        // Верх окна не скроллится: «Назад» и «Сохранить» всегда доступны,
+        // их позицию не меняет прокрутка настроек.
         Row(
             modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(OAssistDimens.DenseSpacing),
         ) {
-            Button(
-                onClick = {
-                    // База save: конфиг мог не догрузиться — сохраняем от дефолта.
-                    // Риск (как и на master при пустом списке): сохранение до
-                    // догрузки перезапишет несекретные extras конфига формой.
-                    val base = config ?: ModeConfig.default(mode)
-                    onSave(
-                        base.copy(
-                            providerId = providerId.ifBlank { null },
-                            modelId = modelId.ifBlank { null },
-                            // Пустое поле при сохранении заполняется промптом
-                            // по умолчанию (null — только если дефолт недоступен).
-                            initialPrompt = initialPrompt.ifBlank { defaultPromptText.orEmpty() }
-                                .ifBlank { null },
-                            assistant = if (mode == AssistMode.ASSISTANT) {
-                                (base.assistant ?: AssistantExtras()).copy(
-                                    autoSpeak = autoSpeak,
-                                    autoClose = autoClose,
-                                    attachScreenshot = attachScreenshot,
-                                    continueDialog = continueDialog,
-                                    showOverlay = showOverlay,
-                                )
-                            } else {
-                                base.assistant
-                            },
-                            share = if (mode == AssistMode.SHARE) {
-                                (base.share ?: ShareExtras()).copy(
-                                    sharedContentAction = sharedAction.ifBlank { null },
-                                    showInChat = showInChat,
-                                )
-                            } else {
-                                base.share
-                            },
-                            tts = currentTts,
-                            stt = SttConfig(
-                                engine = sttEngine,
-                                language = sttLanguage.ifBlank { SttConfig.DEFAULT.language },
-                                recognizerComponent = sttRecognizerComponent,
-                                bluetoothInput = sttBluetoothInput,
-                            ),
-                            soundEnabled = soundEnabled,
-                            autoSaveChats = autoSaveChats,
-                        ),
-                    )
-                },
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.oassistTouchTarget(),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = backLabel,
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .weight(1f)
-                    .oassistTouchTarget(),
+                    .oassistHeading(),
+            )
+            Button(
+                onClick = { saveConfig() },
+                modifier = Modifier.oassistTouchTarget(),
             ) {
                 Text(saveLabel)
             }
-            OutlinedButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .weight(1f)
-                    .oassistTouchTarget(),
-            ) {
-                Text(backLabel)
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(OAssistDimens.SectionSpacing),
+        ) {
+
+            OAssistPanel(title = title) {
+                OAssistSectionHeading(text = selectProviderLabel)
+                ExposedDropdownMenuBox(
+                    expanded = providerExpanded,
+                    onExpandedChange = { providerExpanded = it },
+                ) {
+                    OutlinedTextField(
+                        value = providers.find { it.id == providerId }?.name ?: providerId,
+                        onValueChange = { providerId = it },
+                        label = { Text(selectProviderLabel) },
+                        readOnly = true,
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = providerExpanded) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .oassistDropdownClassName(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = providerExpanded,
+                        onDismissRequest = { providerExpanded = false },
+                    ) {
+                        providers.forEach { p ->
+                            DropdownMenuItem(
+                                text = { Text(p.name) },
+                                onClick = {
+                                    providerId = p.id
+                                    providerExpanded = false
+                                    modelId = ""
+                                    onProviderSelected(p.id)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                OAssistSectionHeading(text = selectModelLabel)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(OAssistDimens.DenseSpacing),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val modelIdLabel = stringResource(R.string.field_mode_model_id)
+                    OutlinedTextField(
+                        value = modelId,
+                        // ID модели — однострочный редактор без автокоррекции:
+                        // клавиатура не должна править идентификатор.
+                        onValueChange = { modelId = it },
+                        label = {
+                            Text(
+                                text = selectModelLabel,
+                                modifier = Modifier.semantics { contentDescription = modelIdLabel },
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            capitalization = KeyboardCapitalization.None,
+                        ),
+                        placeholder = { Text(stringResource(R.string.mode_model_manual)) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            // Перед открытием пикера подтягиваем свежий каталог выбранного провайдера.
+                            onProviderSelected(providerId)
+                            modelPickerOpen = true
+                        },
+                        modifier = Modifier.oassistTouchTarget(),
+                        enabled = providerId.isNotBlank(),
+                    ) {
+                        Text(stringResource(R.string.mode_model_pick))
+                    }
+                }
+
+                if (modelPickerOpen) {
+                    ModelPickerDialog(
+                        models = models,
+                        isLoading = isLoadingModels,
+                        onRefresh = { onRefreshModels(providerId) },
+                        onPick = {
+                            modelId = it
+                            modelPickerOpen = false
+                        },
+                        onDismiss = { modelPickerOpen = false },
+                    )
+                }
+
+                OAssistSectionHeading(text = stringResource(R.string.mode_caps_title))
+                val currentCaps = models.find { it.id == modelId }?.capabilities ?: emptySet()
+                val onState = stringResource(R.string.state_enabled)
+                val offState = stringResource(R.string.state_disabled)
+                ModelCapability.entries.forEach { cap ->
+                    val checked = cap in currentCaps
+                    val capEnabled = modelId.isNotBlank()
+                    OAssistSwitchRow(
+                        checked = checked,
+                        onCheckedChange = { on ->
+                            if (capEnabled) {
+                                onSaveCapabilities(
+                                    providerId,
+                                    modelId,
+                                    if (on) currentCaps + cap else currentCaps - cap,
+                                )
+                            }
+                        },
+                        label = capabilityLabel(cap),
+                        stateLabelOn = onState,
+                        stateLabelOff = offState,
+                        enabled = capEnabled,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(OAssistDimens.DenseSpacing),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = { onProbeModel(providerId, modelId) },
+                        modifier = Modifier.oassistTouchTarget(),
+                        enabled = !isProbing && providerId.isNotBlank() && modelId.isNotBlank(),
+                    ) {
+                        if (isProbing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.padding(OAssistDimens.DenseSpacing),
+                                strokeWidth = OAssistDimens.HairlineSpacing,
+                            )
+                        } else {
+                            Text(stringResource(R.string.mode_probe))
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.mode_probe_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                OAssistSectionHeading(text = stringResource(R.string.mode_protocol_title))
+                var protocolExpanded by remember { mutableStateOf(false) }
+                val currentProtocol = models.find { it.id == modelId }?.protocol
+                ExposedDropdownMenuBox(
+                    expanded = protocolExpanded,
+                    onExpandedChange = { protocolExpanded = it },
+                ) {
+                    OutlinedTextField(
+                        value = currentProtocol?.let { protocolName(it) } ?: stringResource(R.string.mode_protocol_auto),
+                        onValueChange = {},
+                        label = { Text(stringResource(R.string.mode_protocol_title)) },
+                        readOnly = true,
+                        enabled = modelId.isNotBlank(),
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = protocolExpanded) },
+                        supportingText = { Text(stringResource(R.string.mode_protocol_hint)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .oassistDropdownClassName(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = protocolExpanded,
+                        onDismissRequest = { protocolExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.mode_protocol_auto)) },
+                            onClick = {
+                                if (modelId.isNotBlank()) onSaveProtocol(providerId, modelId, null)
+                                protocolExpanded = false
+                            },
+                        )
+                        ModelProtocol.entries.forEach { p ->
+                            DropdownMenuItem(
+                                text = { Text(protocolName(p)) },
+                                onClick = {
+                                    if (modelId.isNotBlank()) onSaveProtocol(providerId, modelId, p)
+                                    protocolExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OAssistSectionHeading(
+                        text = stringResource(R.string.mode_prompt),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val fresh = runCatching { loadDefaultPrompt() }.getOrElse { "" }
+                                defaultPromptText = fresh
+                                initialPrompt = fresh
+                            }
+                        },
+                        modifier = Modifier.oassistTouchTarget(),
+                    ) {
+                        Text(stringResource(R.string.mode_prompt_restore))
+                    }
+                }
+                OutlinedTextField(
+                    value = initialPrompt,
+                    onValueChange = { initialPrompt = it },
+                    label = { Text(stringResource(R.string.mode_prompt)) },
+                    placeholder = { Text(stringResource(R.string.mode_prompt_hint)) },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = stringResource(R.string.mode_prompt_placeholders),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (mode == AssistMode.ASSISTANT) {
+                    OAssistSectionHeading(text = stringResource(R.string.mode_assistant_extras))
+                    ModeSwitch(
+                        title = stringResource(R.string.mode_assistant_autospeak),
+                        checked = autoSpeak,
+                        onCheckedChange = { autoSpeak = it },
+                        onState = onState,
+                        offState = offState,
+                    )
+                    ModeSwitch(
+                        title = stringResource(R.string.mode_assistant_autoclose),
+                        checked = autoClose,
+                        onCheckedChange = { autoClose = it },
+                        onState = onState,
+                        offState = offState,
+                    )
+                    ModeSwitch(
+                        title = stringResource(R.string.mode_assistant_screenshot),
+                        checked = attachScreenshot,
+                        onCheckedChange = { attachScreenshot = it },
+                        onState = onState,
+                        offState = offState,
+                    )
+                    ModeSwitch(
+                        title = stringResource(R.string.mode_assistant_continue_dialog),
+                        checked = continueDialog,
+                        onCheckedChange = { continueDialog = it },
+                        onState = onState,
+                        offState = offState,
+                    )
+                    Text(
+                        text = stringResource(R.string.mode_assistant_continue_dialog_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    ModeSwitch(
+                        title = stringResource(R.string.mode_assistant_show_overlay),
+                        checked = showOverlay,
+                        onCheckedChange = { showOverlay = it },
+                        onState = onState,
+                        offState = offState,
+                    )
+                    Text(
+                        text = stringResource(R.string.mode_assistant_show_overlay_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (mode == AssistMode.SHARE) {
+                    OAssistSectionHeading(text = stringResource(R.string.mode_share_extras))
+                    OutlinedTextField(
+                        value = sharedAction,
+                        onValueChange = { sharedAction = it },
+                        label = { Text(stringResource(R.string.mode_share_action)) },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ModeSwitch(
+                        title = stringResource(R.string.mode_share_show_in_chat),
+                        checked = showInChat,
+                        onCheckedChange = { showInChat = it },
+                        onState = onState,
+                        offState = offState,
+                    )
+                }
+
+                TtsSection(
+                    channel = ttsChannel,
+                    onChannelChange = { ttsChannel = it },
+                    engines = engines,
+                    enginePackage = ttsEngine,
+                    onEngineChange = {
+                        // Имена голосов уникальны только внутри движка: при смене
+                        // движка сохранённый голос и его язык к нему не относятся.
+                        ttsEngine = it
+                        ttsVoice = ""
+                        ttsVoiceLocale = ""
+                    },
+                    engineExpanded = engineExpanded,
+                    onEngineExpandedChange = { engineExpanded = it },
+                    voices = voices,
+                    voiceLocale = effectiveVoiceLocale,
+                    onVoiceLocaleChange = { ttsVoiceLocale = it },
+                    localeExpanded = localeExpanded,
+                    onLocaleExpandedChange = { localeExpanded = it },
+                    voiceName = ttsVoice,
+                    onVoiceChange = { ttsVoice = it },
+                    rate = ttsRate,
+                    onRateChange = { ttsRate = it },
+                    pitch = ttsPitch,
+                    onPitchChange = { ttsPitch = it },
+                    volume = ttsVolume,
+                    onVolumeChange = { ttsVolume = it },
+                    speakToolCalls = ttsToolCalls,
+                    onSpeakToolCallsChange = { ttsToolCalls = it },
+                    narrative = ttsNarrative,
+                    onNarrativeChange = { ttsNarrative = it },
+                    voiceExpanded = voiceExpanded,
+                    onVoiceExpandedChange = { voiceExpanded = it },
+                    sampleConfig = currentTts,
+                    onState = onState,
+                    offState = offState,
+                )
+
+                SttSection(
+                    engine = sttEngine,
+                    onEngineChange = { sttEngine = it },
+                    language = sttLanguage,
+                    onLanguageChange = { sttLanguage = it },
+                    recognizerComponent = sttRecognizerComponent,
+                    onRecognizerComponentChange = { sttRecognizerComponent = it },
+                    recognitionServices = recognitionServices,
+                    onRefreshRecognitionServices = {
+                        recognitionServices = loadRecognitionServices()
+                    },
+                    bluetoothInput = sttBluetoothInput,
+                    onBluetoothInputChange = { sttBluetoothInput = it },
+                    onState = onState,
+                    offState = offState,
+                )
+
+                OAssistSectionHeading(text = stringResource(R.string.mode_sounds_title))
+                ModeSwitch(
+                    title = stringResource(R.string.mode_sounds_enabled),
+                    checked = soundEnabled,
+                    onCheckedChange = { soundEnabled = it },
+                    onState = onState,
+                    offState = offState,
+                )
+                Text(
+                    text = stringResource(R.string.mode_sounds_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (mode == AssistMode.CHAT || mode == AssistMode.SHARE) {
+                    OAssistSectionHeading(text = stringResource(R.string.mode_chats_title))
+                    ModeSwitch(
+                        title = stringResource(R.string.mode_chats_autosave),
+                        checked = autoSaveChats,
+                        onCheckedChange = { autoSaveChats = it },
+                        onState = onState,
+                        offState = offState,
+                    )
+                    Text(
+                        text = stringResource(R.string.mode_chats_autosave_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 package ru.outsideproarts.oassist.core.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,12 +9,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,9 +24,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -51,10 +52,11 @@ private const val MAX_TOOL_OUTPUT_CHARS = 500
  * длительностью, байты не показываются. Видимый текст не live region —
  * озвучка идёт каналом речи, повтор действием «Озвучить ответ».
  *
- * Действия с сообщением (удалить, откатиться, повторить генерацию) — через меню
- * «⋮» и CustomAccessibilityAction; удаление и откат требуют подтверждения
- * диалогом, повтор — только когда будут удалены последующие сообщения.
- * Null у действия — оно недоступно (идущий ход, реплика без записанного хода).
+ * Действия с сообщением (озвучить, удалить, откатиться, повторить генерацию) —
+ * меню по удержанию текста сообщения; те же пункты продублированы
+ * CustomAccessibilityAction. Удаление и откат требуют подтверждения диалогом,
+ * повтор — только когда будут удалены последующие сообщения. Null у действия —
+ * оно недоступно (идущий ход, реплика без записанного хода).
  */
 @Composable
 fun ChatMessageBubble(
@@ -91,11 +93,13 @@ fun ChatMessageBubble(
     val deleteLabel = stringResource(R.string.msg_action_delete)
     val rollbackLabel = stringResource(R.string.msg_action_rollback)
     val regenerateLabel = stringResource(R.string.msg_action_regenerate)
+    val menuLabel = stringResource(R.string.msg_actions_menu)
 
     var menuExpanded by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRollback by remember { mutableStateOf(false) }
     var confirmRegenerate by remember { mutableStateOf(false) }
+    val hasActions = onSpeak != null || onDelete != null || onRollback != null || onRegenerate != null
 
     val bodyActions = buildList {
         onSpeak?.let { speak -> add(CustomAccessibilityAction(speakLabel) { speak(); true }) }
@@ -110,10 +114,25 @@ fun ChatMessageBubble(
             )
         }
     }
+    // Удержание — видимый путь к меню действий; для TalkBack те же пункты
+    // продублированы custom actions того же узла. Всё вешается на узел тела
+    // сообщения (он же несёт имя узла — текст). Удержание над ссылками markdown
+    // и над тоглом «Ход работы» меню не открывает: эти зоны обрабатывают
+    // нажатие сами.
     val bodyModifier = if (bodyActions.isEmpty()) {
         Modifier
     } else {
-        Modifier.semantics { customActions = bodyActions }
+        Modifier
+            .pointerInput(Unit) {
+                detectTapGestures(onLongPress = { menuExpanded = true })
+            }
+            .semantics {
+                customActions = bodyActions
+                onLongClick(label = menuLabel) {
+                    menuExpanded = true
+                    true
+                }
+            }
     }
 
     Column(
@@ -122,54 +141,52 @@ fun ChatMessageBubble(
             .semantics { paneTitle = roleLabel },
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = roleLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (onDelete != null || onRollback != null || onRegenerate != null) {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.oassistTouchTarget(),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = stringResource(R.string.msg_actions_menu),
+        Text(
+            text = roleLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (hasActions) {
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                if (onSpeak != null) {
+                    DropdownMenuItem(
+                        text = { Text(speakLabel) },
+                        onClick = {
+                            menuExpanded = false
+                            onSpeak.invoke()
+                        },
                     )
                 }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    if (onDelete != null) {
-                        DropdownMenuItem(
-                            text = { Text(deleteLabel) },
-                            onClick = {
-                                menuExpanded = false
-                                confirmDelete = true
-                            },
-                        )
-                    }
-                    if (onRollback != null) {
-                        DropdownMenuItem(
-                            text = { Text(rollbackLabel) },
-                            onClick = {
-                                menuExpanded = false
-                                confirmRollback = true
-                            },
-                        )
-                    }
-                    if (onRegenerate != null) {
-                        DropdownMenuItem(
-                            text = { Text(regenerateLabel) },
-                            onClick = {
-                                menuExpanded = false
-                                if (needsRegenerateConfirm) {
-                                    confirmRegenerate = true
-                                } else {
-                                    onRegenerate.invoke()
-                                }
-                            },
-                        )
-                    }
+                if (onDelete != null) {
+                    DropdownMenuItem(
+                        text = { Text(deleteLabel) },
+                        onClick = {
+                            menuExpanded = false
+                            confirmDelete = true
+                        },
+                    )
+                }
+                if (onRollback != null) {
+                    DropdownMenuItem(
+                        text = { Text(rollbackLabel) },
+                        onClick = {
+                            menuExpanded = false
+                            confirmRollback = true
+                        },
+                    )
+                }
+                if (onRegenerate != null) {
+                    DropdownMenuItem(
+                        text = { Text(regenerateLabel) },
+                        onClick = {
+                            menuExpanded = false
+                            if (needsRegenerateConfirm) {
+                                confirmRegenerate = true
+                            } else {
+                                onRegenerate.invoke()
+                            }
+                        },
+                    )
                 }
             }
         }

@@ -16,7 +16,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -49,7 +48,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import ru.outsideproarts.oassist.core.a11y.oassistCustomAction
+import ru.outsideproarts.oassist.core.a11y.oassistCustomActions
 import ru.outsideproarts.oassist.core.a11y.oassistMergedContent
 import ru.outsideproarts.oassist.core.a11y.oassistTouchTarget
 import ru.outsideproarts.oassist.core.model.AssistMode
@@ -61,10 +60,11 @@ import ru.outsideproarts.oassist.core.model.sortedByOrder
 import ru.outsideproarts.oassist.core.ui.R
 
 /**
- * Строка списка чатов: тап — открыть, долгое удержание — переименовать,
- * смахивание — удалить (с подтверждением). Каждому жесту — видимая альтернатива
- * (меню «⋮») и CustomAccessibilityAction. Null у действия — оно недоступно
- * (закреплённая запись ассистента: не переименовывается и не удаляется).
+ * Строка списка чатов: тап — открыть, долгое удержание — меню действий
+ * (переименовать, удалить), смахивание — удалить (с подтверждением).
+ * Пункты меню продублированы CustomAccessibilityAction. Null у действия —
+ * оно недоступно (закреплённая запись ассистента: не переименовывается
+ * и не удаляется, меню по удержанию не открывается).
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -86,6 +86,8 @@ fun ChatListItem(
     }
     val renameLabel = stringResource(R.string.chats_action_rename)
     val deleteLabel = stringResource(R.string.chats_action_delete)
+    val menuLabel = stringResource(R.string.chats_menu)
+    val hasActions = onRename != null || onDelete != null
 
     SwipeToDismissBox(
         state = dismissState,
@@ -113,29 +115,30 @@ fun ChatListItem(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Оба Accessibility-действия — одним списком: раздельные semantics-блоки
+            // на одном узле затирают друг друга (до TalkBack доходит только одно).
+            val rowCustomActions = buildList {
+                if (onRename != null) add(renameLabel to { onRename(); true })
+                if (onDelete != null) add(deleteLabel to { onDelete(); true })
+            }
             val rowActions = Modifier
                 .weight(1f)
                 .oassistTouchTarget()
-                .combinedClickable(onClick = onClick, onLongClick = onRename)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClickLabel = if (hasActions) menuLabel else null,
+                    onLongClick = if (hasActions) {
+                        { menuExpanded = true }
+                    } else {
+                        null
+                    },
+                )
                 .oassistMergedContent()
                 .let { base ->
-                    if (onRename != null) {
-                        base.oassistCustomAction(label = renameLabel) {
-                            onRename()
-                            true
-                        }
-                    } else {
+                    if (rowCustomActions.isEmpty()) {
                         base
-                    }
-                }
-                .let { base ->
-                    if (onDelete != null) {
-                        base.oassistCustomAction(label = deleteLabel) {
-                            onDelete()
-                            true
-                        }
                     } else {
-                        base
+                        base.oassistCustomActions(rowCustomActions)
                     }
                 }
             Column(
@@ -158,16 +161,7 @@ fun ChatListItem(
                     )
                 }
             }
-            if (onRename != null || onDelete != null) {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.oassistTouchTarget(),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = stringResource(R.string.chats_menu),
-                    )
-                }
+            if (hasActions) {
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     if (onRename != null) {
                         DropdownMenuItem(

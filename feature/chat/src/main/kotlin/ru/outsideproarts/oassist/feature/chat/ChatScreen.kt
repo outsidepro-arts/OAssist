@@ -21,10 +21,13 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -154,6 +157,12 @@ fun ChatScreen(
     audioIn: Boolean = false,
     /** Register a callback invoked when this navigation entry stops being current. */
     registerDestinationExit: (((() -> Unit)) -> (() -> Unit))? = null,
+    /** Открыть «Настройки режима» текущего режима (меню «Ещё» в шапке). */
+    onOpenModeSettings: ((AssistMode) -> Unit)? = null,
+    /** Открыть чат ассистента (тап по сессионному уведомлению ассистента). */
+    openAssistantChat: Boolean = false,
+    /** Запрос потреблён — сбросить флаг у владельца. */
+    onOpenAssistantChatHandled: () -> Unit = {},
     /**
      * Сессия чата (ViewModel activity-скоупа): лента/ходы/черновик/стрим
      * переживают переключение вкладок, пока активно приложение.
@@ -171,6 +180,8 @@ fun ChatScreen(
     var autoSaveChats by viewModel::autoSaveChats
     var pendingSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
     var deleteCurrentAsk by remember { mutableStateOf(false) }
+    /** Меню «Ещё» в шапке: сохранить/удалить чат, настройки режима. */
+    var moreMenuExpanded by remember { mutableStateOf(false) }
     /** Окно «Информация о чате» (по тапу на заголовок) вместо ленты. */
     var showChatInfo by remember { mutableStateOf(false) }
     // Системный жест «Назад» закрывает статистику и возвращает в чат,
@@ -1017,6 +1028,24 @@ fun ChatScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    // Запрос «открыть чат ассистента» (тап по уведомлению): тот же диалог, что и
+    // строка ассистента в шторке, со сменой через защиту несохранённого черновика.
+    LaunchedEffect(openAssistantChat) {
+        if (!openAssistantChat) return@LaunchedEffect
+        onOpenAssistantChatHandled()
+        requestSwitch {
+            openChat(
+                ChatSummary(
+                    id = ru.outsideproarts.oassist.core.data.chat.ChatRepository.ASSISTANT_CHAT_ID,
+                    title = "",
+                    kind = ChatKind.ASSISTANT,
+                    mode = AssistMode.ASSISTANT,
+                    createdAt = 0L,
+                    updatedAt = 0L,
+                ),
+            )
+        }
+    }
     // Голосовой ввод: toggle-STT по тапу, hold-to-talk (STT/RAW), preview и
     // разрешения — общий контроллер (ядро поведения Chat и Share).
     val voiceInput = rememberVoiceInputController(
@@ -1120,25 +1149,47 @@ fun ChatScreen(
                         Text(stringResource(R.string.chat_save_failed_retry))
                     }
                 }
-                if (messages.isNotEmpty() && chatKind != ChatKind.ASSISTANT) {
-                    TextButton(
-                        onClick = {
-                            if (chatId != null) {
-                                deleteCurrentAsk = true
-                            } else {
-                                saveCurrentChat()
-                            }
-                        },
-                        modifier = Modifier.oassistTouchTarget(),
-                    ) {
-                        Text(
-                            if (chatId != null) {
-                                stringResource(R.string.chat_delete_current)
-                            } else {
-                                stringResource(R.string.chat_save)
-                            },
-                        )
+                IconButton(
+                    onClick = { moreMenuExpanded = true },
+                    modifier = Modifier.oassistTouchTarget(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = stringResource(ru.outsideproarts.oassist.core.ui.R.string.ui_more),
+                    )
+                }
+                DropdownMenu(
+                    expanded = moreMenuExpanded,
+                    onDismissRequest = { moreMenuExpanded = false },
+                ) {
+                    if (messages.isNotEmpty() && chatKind != ChatKind.ASSISTANT) {
+                        if (chatId == null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_save)) },
+                                onClick = {
+                                    moreMenuExpanded = false
+                                    saveCurrentChat()
+                                },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_delete_current)) },
+                                onClick = {
+                                    moreMenuExpanded = false
+                                    deleteCurrentAsk = true
+                                },
+                            )
+                        }
                     }
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(ru.outsideproarts.oassist.core.ui.R.string.ui_mode_settings))
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            onOpenModeSettings?.invoke(sendMode())
+                        },
+                    )
                 }
             }
 

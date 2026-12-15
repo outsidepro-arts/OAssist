@@ -152,6 +152,12 @@
     <string name="mode_assistant">Assistant</string>
     <string name="mode_share">Share</string>
     <string name="mode_config_title">Mode settings</string>
+    <string name="models_refresh_success">Models loaded: %1$d</string>
+    <string name="models_refresh_error">Failed to refresh model list: %1$s</string>
+    <string name="models_save_error">Failed to save model settings</string>
+    <string name="models_provider_not_found">Provider not found</string>
+    <string name="models_probe_tools">Model supports tools</string>
+    <string name="models_probe_no_tools">Model has no tool support</string>
     <string name="mode_provider">Provider</string>
     <string name="mode_model">Model</string>
     <string name="mode_model_pick">Pick model</string>

@@ -71,8 +71,7 @@ class ChatRegenerateScreenTest {
                 open("Source")
                 compose.waitUntil(10_000) { vm.turnStore.size == 1 }
                 // Пузыри ленты: [вы, ответ] — «Повторить» есть и на ответе ассистента.
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[1]
-                    .performClick()
+                compose.openMessageActions(1)
                 compose.onNodeWithText(context.getString(UiR.string.msg_action_regenerate)).performClick()
                 // Последнее сообщение: подтверждение не требуется, повтор запущен.
                 compose.onAllNodesWithText(context.getString(UiR.string.msg_regenerate_title)).assertCountEquals(0)
@@ -100,8 +99,7 @@ class ChatRegenerateScreenTest {
                 open("Source")
                 compose.waitUntil(10_000) { vm.turnStore.size == 2 }
                 // Пузыри: [вы 1, ответ 1, вы 2, ответ 2] — повтор первого хода.
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[0]
-                    .performClick()
+                compose.openMessageActions(0)
                 compose.onNodeWithText(context.getString(UiR.string.msg_action_regenerate)).performClick()
                 // Есть последующие сообщения — предупреждение об их потере.
                 compose.onNodeWithText(context.getString(UiR.string.msg_regenerate_title)).assertExists()
@@ -135,8 +133,7 @@ class ChatRegenerateScreenTest {
                 // Повторный запуск успешен: ответ переключается до клика, чтобы
                 // повтор не ушёл со старым сбойным ответом.
                 reply = { flowOf(ChatChunk.Content("answer"), ChatChunk.Finish("stop")) }
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[0]
-                    .performClick()
+                compose.openMessageActions(0)
                 compose.onNodeWithText(context.getString(UiR.string.msg_action_regenerate)).performClick()
                 // Реплика последняя: подтверждение не требуется.
                 compose.onAllNodesWithText(context.getString(UiR.string.msg_regenerate_title)).assertCountEquals(0)
@@ -159,8 +156,7 @@ class ChatRegenerateScreenTest {
                 fixture.database.openHelper.writableDatabase.execSQL(
                     "CREATE TRIGGER fail_delete BEFORE DELETE ON turns BEGIN SELECT RAISE(ABORT, 'test abort'); END",
                 )
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[0]
-                    .performClick()
+                compose.openMessageActions(0)
                 compose.onNodeWithText(context.getString(UiR.string.msg_action_regenerate)).performClick()
                 // Сбой записи: ничего не удалено и не перезапущено —
                 // состояние «Повторить запись».
@@ -199,8 +195,7 @@ class ChatRegenerateScreenTest {
                     send("first")
                     assertTrue(pending.entered.await(10, TimeUnit.SECONDS))
                     // Ход ещё пишется: повтор встаёт в очередь после записи.
-                    compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[0]
-                        .performClick()
+                    compose.openMessageActions(0)
                     compose.onNodeWithText(context.getString(UiR.string.msg_action_regenerate)).performClick()
                     // Кнопка отправки стала кнопкой стопа — стоп отменяет повтор.
                     compose.onNodeWithContentDescription(context.getString(ChatR.string.chat_stop)).performClick()
@@ -229,8 +224,7 @@ class ChatRegenerateScreenTest {
                 fixture.database.openHelper.writableDatabase.execSQL(
                     "CREATE TRIGGER fail_delete BEFORE DELETE ON turns BEGIN SELECT RAISE(ABORT, 'test abort'); END",
                 )
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[0]
-                    .performClick()
+                compose.openMessageActions(0)
                 compose.onNodeWithText(context.getString(UiR.string.msg_action_regenerate)).performClick()
                 compose.waitUntil(10_000) {
                     compose.onAllNodesWithText(context.getString(ChatR.string.chat_save_failed_retry))
@@ -268,8 +262,7 @@ class ChatRegenerateScreenTest {
                 fixture.database.openHelper.writableDatabase.execSQL(
                     "CREATE TRIGGER fail_delete BEFORE DELETE ON turns BEGIN SELECT RAISE(ABORT, 'test abort'); END",
                 )
-                compose.onAllNodesWithContentDescription(context.getString(UiR.string.msg_actions_menu))[0]
-                    .performClick()
+                compose.openMessageActions(0)
                 compose.onNodeWithText(context.getString(UiR.string.msg_action_regenerate)).performClick()
                 compose.waitUntil(10_000) {
                     compose.onAllNodesWithText(context.getString(ChatR.string.chat_save_failed_retry))

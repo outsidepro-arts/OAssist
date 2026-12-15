@@ -9,12 +9,6 @@
     <string name="state_selected">selected</string>
     <string name="state_unselected">not selected</string>
 
-    <string name="models_refresh_success">Models loaded: %1$d</string>
-    <string name="models_refresh_error">Failed to refresh model list: %1$s</string>
-    <string name="models_save_error">Failed to save model settings</string>
-    <string name="models_provider_not_found">Provider not found</string>
-    <string name="models_probe_tools">Model supports tools</string>
-    <string name="models_probe_no_tools">Model has no tool support</string>
     <string name="mcp_test_success">MCP %1$s: tools: %2$d</string>
     <string name="mcp_test_error">MCP %1$s: %2$s</string>
     <string name="provider_save_no_check">Check for this type coming later — provider saved</string>

@@ -1,4 +1,4 @@
-package ru.outsideproarts.oassist
+package ru.outsideproarts.oassist.feature.settings
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runCurrent

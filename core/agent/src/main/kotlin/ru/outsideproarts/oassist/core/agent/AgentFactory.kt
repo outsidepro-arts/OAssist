@@ -29,6 +29,12 @@ interface AgentFactory {
      */
     suspend fun modelInfo(mode: AssistMode): ru.outsideproarts.oassist.core.model.ModelInfo? = null
 
+    /**
+     * Дефолтный промпт режима (assets/prompts) — предзаполнение и «Восстановить
+     * по умолчанию» в экране «Настройки режима». Дефолт — пустой (фейки в тестах).
+     */
+    suspend fun defaultPromptText(mode: AssistMode): String = ""
+
     /** Suspend: читает снапшот настроек инструментов из DataStore. */
     suspend fun agentFor(profile: ProviderProfile, mode: AssistMode): AgentLoop
 

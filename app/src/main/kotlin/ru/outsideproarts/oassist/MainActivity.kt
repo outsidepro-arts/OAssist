@@ -60,7 +60,7 @@ import ru.outsideproarts.oassist.core.ui.theme.OAssistTheme
 import ru.outsideproarts.oassist.di.AppGraph
 import ru.outsideproarts.oassist.feature.chat.ChatScreen
 import ru.outsideproarts.oassist.feature.settings.AssistantAccessScreen
-import ru.outsideproarts.oassist.feature.settings.ModeConfigScreen
+import ru.outsideproarts.oassist.feature.settings.ModeConfigRoute
 import ru.outsideproarts.oassist.feature.settings.ProviderEditScreen
 import ru.outsideproarts.oassist.feature.settings.ProviderListScreen
 import ru.outsideproarts.oassist.feature.settings.ProviderSecretsInput
@@ -69,9 +69,18 @@ import ru.outsideproarts.oassist.feature.settings.R as SettingsR
 
 class MainActivity : AppCompatActivity() {
 
+    /** Отложенный маршрут «Настройки режима» из стартового Intent (см. AppNavigation). */
+    private val openModeConfig = androidx.compose.runtime.mutableStateOf<String?>(null)
+
+    /** Запрос «открыть чат ассистента» из стартового Intent (тап по уведомлению). */
+    private val openAssistantChat = androidx.compose.runtime.mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val graph = AppGraph.get()
+        // Extra потребляются только при свежем старте: восстановление после смерти
+        // процесса не должно повторно открывать экраны.
+        if (savedInstanceState == null) consumeOpenIntentExtras(intent)
 
         setContent {
             OAssistTheme {
@@ -90,6 +99,10 @@ class MainActivity : AppCompatActivity() {
                     onLanguageChange = { lang ->
                         scope.launch { graph.data.settings.setLanguage(lang) }
                     },
+                    openModeConfig = openModeConfig.value,
+                    onOpenModeConfigHandled = { openModeConfig.value = null },
+                    openAssistantChat = openAssistantChat.value,
+                    onOpenAssistantChatHandled = { openAssistantChat.value = false },
                 )
             }
         }
@@ -107,6 +120,27 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        consumeOpenIntentExtras(intent)
+    }
+
+    /**
+     * Extra стартового Intent (оверлей/уведомление ассистента): «Настройки режима»
+     * и «чат ассистента». Extra вычитываются одноразово — пересоздание Activity
+     * (поворот) не должно повторно открывать экраны.
+     */
+    private fun consumeOpenIntentExtras(intent: android.content.Intent?) {
+        if (intent == null) return
+        val modeExtra = ru.outsideproarts.oassist.core.model.AppNavigation.EXTRA_OPEN_MODE_CONFIG
+        val mode = intent.getStringExtra(modeExtra)
+        intent.removeExtra(modeExtra)
+        if (mode != null && runCatching { AssistMode.valueOf(mode) }.isSuccess) {
+            openModeConfig.value = mode
+        }
+        val chatExtra = ru.outsideproarts.oassist.core.model.AppNavigation.EXTRA_OPEN_ASSISTANT_CHAT
+        if (intent.getBooleanExtra(chatExtra, false)) {
+            intent.removeExtra(chatExtra)
+            openAssistantChat.value = true
+        }
     }
 
     override fun onDestroy() {
@@ -139,6 +173,10 @@ private fun OAssistApp(
     announcer: FlowAnnouncer,
     language: AppLanguage,
     onLanguageChange: (AppLanguage) -> Unit,
+    openModeConfig: String? = null,
+    onOpenModeConfigHandled: () -> Unit = {},
+    openAssistantChat: Boolean = false,
+    onOpenAssistantChatHandled: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
@@ -152,6 +190,25 @@ private fun OAssistApp(
         if (openUpdatesRequested && backStack != null) {
             navController.navigate("updates") { launchSingleTop = true }
             openUpdatesRequested = false
+        }
+    }
+    // «Настройки режима» из внешней точки входа (оверлей/уведомление ассистента):
+    // маршрут дожидается готовности NavHost, как openUpdatesRequested.
+    LaunchedEffect(openModeConfig, backStack) {
+        if (openModeConfig != null && backStack != null) {
+            navController.navigate("mode_config/$openModeConfig") { launchSingleTop = true }
+            onOpenModeConfigHandled()
+        }
+    }
+    // Тап по уведомлению ассистента: главное окно — на вкладке чата; сам диалог
+    // ассистента открывает ChatScreen и потребляет запрос.
+    LaunchedEffect(openAssistantChat, backStack) {
+        if (openAssistantChat && backStack != null && currentRoute != TopDest.Chat.route) {
+            navController.navigate(TopDest.Chat.route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
     }
 
@@ -259,6 +316,9 @@ private fun OAssistApp(
                     registerDestinationExit = remember(navController, chatEntry) {
                         { onExit -> observeChatDestinationExit(navController, chatEntry, onExit) }
                     },
+                    onOpenModeSettings = { mode -> navController.navigate("mode_config/${mode.name}") },
+                    openAssistantChat = openAssistantChat,
+                    onOpenAssistantChatHandled = onOpenAssistantChatHandled,
                 )
             }
             composable("assistant_access") {
@@ -635,7 +695,7 @@ private fun OAssistApp(
                             testingId = id
                             val config = servers.find { it.id == id }
                             if (config == null) {
-                                showToast(context, R.string.models_provider_not_found)
+                                showToast(context, SettingsR.string.models_provider_not_found)
                             } else {
                                 runCatching {
                                     val headers = graph.data.mcpServers.resolveHeaders(config)
@@ -778,98 +838,10 @@ private fun OAssistApp(
                 arguments = listOf(navArgument("mode") { type = NavType.StringType }),
             ) { backStackEntry ->
                 val modeName = backStackEntry.arguments?.getString("mode") ?: "CHAT"
-                val mode = AssistMode.valueOf(modeName)
-                // null — конфиги ещё грузятся: экран не синхронизирует поля формы
-                // и не затирает ввод при догрузке/восстановлении.
-                val modeConfigs by graph.providers.observeModeConfigs()
-                    .collectAsStateWithLifecycle(initialValue = null as List<ModeConfig>?)
-                val providers by graph.providers.observeProviders()
-                    .collectAsStateWithLifecycle(initialValue = emptyList())
-                val config = modeConfigs?.let { configs ->
-                    configs.find { it.mode == mode } ?: ModeConfig.default(mode)
-                }
-                val context = LocalContext.current
-                val screenScope = rememberCoroutineScope()
-                val catalog = remember {
-                    ModeCatalogController(
-                        screenScope,
-                        load = { id -> graph.providers.modelsForSelection(id) },
-                    )
-                }
-                DisposableEffect(catalog) { onDispose { catalog.close() } }
-
-                ModeConfigScreen(
-                    mode = mode,
-                    config = config,
-                    providers = providers,
-                    models = catalog.models,
-                    isLoadingModels = catalog.isLoading,
-                    loadDefaultPrompt = { graph.defaultPromptText(mode) },
-                    onSave = { updated ->
-                        scope.launch {
-                            graph.providers.setModeConfig(updated)
-                            navController.popBackStack()
-                        }
-                    },
-                    onRefreshModels = { providerId ->
-                        catalog.refresh(providerId, operation = {
-                            val profile = providers.find { it.id == providerId }
-                                ?: throw CatalogProviderMissing()
-                            val fetched = graph.modelClientFor(profile).fetchModels()
-                            graph.providers.refreshModelCatalog(profile, fetched)
-                            fetched
-                        }, onSuccess = { fetched ->
-                            showToast(context, R.string.models_refresh_success, fetched.size)
-                        }, onFailure = { e ->
-                            if (e is CatalogProviderMissing) {
-                                showToast(context, R.string.models_provider_not_found)
-                            } else {
-                                val message = ru.outsideproarts.oassist.core.provider.ProviderError.from(e).userMessage(context)
-                                showToast(context, R.string.models_refresh_error, message, duration = android.widget.Toast.LENGTH_LONG)
-                            }
-                        })
-                    },
-                    onProviderSelected = { catalog.select(it) },
-                    isProbing = catalog.isProbing,
-                    onProbeModel = { providerId, modelId ->
-                        var hasTools = false
-                        catalog.probe(providerId, operation = {
-                            val profile = providers.find { it.id == providerId }
-                                ?: throw CatalogProviderMissing()
-                            val caps = graph.modelClientFor(profile).probeCapabilities(modelId)
-                            graph.providers.updateModelCapabilities(providerId, modelId, caps)
-                            hasTools = ru.outsideproarts.oassist.core.model.ModelCapability.TOOLS in caps
-                            graph.providers.modelsForSelection(providerId)
-                        }, onSuccess = {
-                            showToast(context, if (hasTools) R.string.models_probe_tools else R.string.models_probe_no_tools)
-                        }, onFailure = { e ->
-                            if (e is CatalogProviderMissing) {
-                                showToast(context, R.string.models_provider_not_found)
-                            } else {
-                                val message = ru.outsideproarts.oassist.core.provider.ProviderError.from(e).userMessage(context)
-                                showToast(context, R.string.models_refresh_error, message, duration = android.widget.Toast.LENGTH_LONG)
-                            }
-                        })
-                    },
-                    onSaveCapabilities = { providerId, modelId, caps ->
-                        catalog.update(providerId, onFailure = {
-                            showToast(context, R.string.models_save_error, duration = android.widget.Toast.LENGTH_LONG)
-                        }) {
-                            graph.providers.updateModelCapabilities(providerId, modelId, caps)
-                            graph.providers.modelsForSelection(providerId)
-                        }
-                    },
-                    onSaveProtocol = { providerId, modelId, protocol ->
-                        catalog.update(providerId, onFailure = {
-                            showToast(context, R.string.models_save_error, duration = android.widget.Toast.LENGTH_LONG)
-                        }) {
-                            graph.providers.updateModelProtocol(providerId, modelId, protocol)
-                            graph.providers.modelsForSelection(providerId)
-                        }
-                    },
-                    loadVoices = { pkg -> graph.speechOutput.availableVoices(pkg) },
-                    loadEngines = { graph.speechOutput.availableEngines() },
-                    loadRecognitionServices = { graph.recognitionServices.availableServices() },
+                // Обвязка экрана (каталоги, тосты, сохранение) живёт в feature/settings:
+                // тот же composable используется и окном шаринга.
+                ModeConfigRoute(
+                    mode = AssistMode.valueOf(modeName),
                     onBack = { navController.popBackStack() },
                 )
             }
