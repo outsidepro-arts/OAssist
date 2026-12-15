@@ -2,6 +2,7 @@ package ru.outsideproarts.oassist.core.speech
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.SoundPool
 import kotlinx.coroutines.sync.Mutex
@@ -15,9 +16,10 @@ import kotlin.coroutines.resume
  * Плеер событийных звуков агента.
  *
  * Правила:
- * - 11 звуков — [SoundPool] (`USAGE_ASSISTANCE_SONIFICATION`): короткие UI-звуки,
- *   играют параллельно, fire-and-forget. Фокус не запрашиваем, беззвучный
- *   режим/DND уважаются самим usage. Независим от [SpeechOutput.stop]:
+ * - 11 звуков — [SoundPool] (`USAGE_ASSISTANT`): короткие UI-звуки,
+ *   играют параллельно, fire-and-forget. Фокус не запрашиваем. Usage тот же,
+ *   что у синтеза речи ([SpeechOutput]): звук идёт в канал ассистента, а не в
+ *   канал уведомлений. Независим от [SpeechOutput.stop]:
  *   стоп/бардж-ин озвучки звуки не гасит.
  * - `overlay_start` — [MediaPlayer] через [playOverlayStartAndAwait]: оверлей
  *   должен прозвучать целиком ДО старта STT, поэтому вызывающий ждёт конца
@@ -31,17 +33,22 @@ class AgentSounds(context: Context) {
     private val sampleIds = mutableMapOf<AgentSound, Int>()
     private val loaded = mutableSetOf<AgentSound>()
 
+    /**
+     * Атрибуты звуков: usage как у синтеза речи ([SpeechOutput]) — канал ассистента.
+     * Content type не влияет на выбор канала, оставлен семантически верный.
+     */
+    private val soundAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
+
     /** Предзагрузка сэмплов; вызывать один раз (AppGraph). Повторный вызов — no-op. */
     suspend fun init() {
         initMutex.withLock {
             if (pool != null) return
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
             val created = SoundPool.Builder()
                 .setMaxStreams(MAX_STREAMS)
-                .setAudioAttributes(attrs)
+                .setAudioAttributes(soundAudioAttributes)
                 .build()
             created.setOnLoadCompleteListener { _, sampleId, status ->
                 if (status == 0) {
@@ -83,7 +90,14 @@ class AgentSounds(context: Context) {
         withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 val player = runCatching {
-                    MediaPlayer.create(appContext, resIdOf(AgentSound.OVERLAY_START))
+                    MediaPlayer.create(
+                        appContext,
+                        resIdOf(AgentSound.OVERLAY_START),
+                        soundAudioAttributes,
+                        // Новый сеанс, как у двухаргументного create().
+                        // Атрибуты применяются до prepare().
+                        AudioManager.AUDIO_SESSION_ID_GENERATE,
+                    )
                 }.getOrNull()
                 if (player == null) {
                     OAssistLog.info(TAG, "overlay_start: MediaPlayer.create вернул null")
