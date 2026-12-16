@@ -598,12 +598,15 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
                 val speech = SpeechHandle.get()
                 speech?.applyTts(tts)
                 speech?.setNarrativeEnabled(tts.narrative)
+                val wholeText =
+                    tts.channel == ru.outsideproarts.oassist.core.model.SpeechOutputChannel.SCREEN_READER
                 val thoughtSpeaker = StreamSpeaker(
                     speak = { speech?.speak(it) },
                     speakToolCalls = tts.speakToolCalls,
                 )
                 val answerSpeaker = StreamSpeaker(
-                    speak = { speech?.speak(it) },
+                    speak = { speech?.speakText(it) },
+                    wholeText = wholeText,
                 )
                 val session = try {
                     val factory = AgentFactory.get()
@@ -712,6 +715,9 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
                     throw e
                 }
                 if (error != null) {
+                    // Политика подачи при обрыве — в спикере: канал SCREEN_READER получает
+                    // накопленный ответ целиком, обычный режим молчит (как раньше).
+                    answerSpeaker.onError(timeline.answerText)
                     val net = NetworkHandle.get()
                     if (net != null && !net.isOnline.value && error.isEarlyRetryable() &&
                         timeline.isEmpty

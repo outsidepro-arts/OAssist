@@ -19,8 +19,8 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Озвучка ответов через экранный чтец — аналог TeamTalk `TTSENGINE_QTANNOUNCEMENT`
- * (`QAccessibleAnnouncementEvent`, а не синтез речи): звука не издаём, каждое
- * предложение постим как `TYPE_ANNOUNCEMENT` (`View.announceForAccessibility`),
+ * (`QAccessibleAnnouncementEvent`, а не синтез речи): звука не издаём, каждую
+ * порцию текста постим как `TYPE_ANNOUNCEMENT` (`View.announceForAccessibility`),
  * зачитывает сам TalkBack своим голосом и темпом.
  *
  * Почему не live-region-узел: скрытый `contentDescription`-узел теряет фразы
@@ -28,7 +28,7 @@ import kotlinx.coroutines.sync.withLock
  * нефокусируемого оверлей-окна его события не доходят вовсе. Прямой анонс
  * встаёт в очередь скринридера и не требует фокуса на узле.
  *
- * Правила: предложения — строго по очереди (не прерывать, не склеивать);
+ * Правила: порции — строго по очереди (не прерывать, не склеивать);
  * пауза между постами держит события раздельными; `stop` гасит очередь
  * (barge-in/Стоп/новый вопрос); `announceAssertive` — поверх очереди.
  */

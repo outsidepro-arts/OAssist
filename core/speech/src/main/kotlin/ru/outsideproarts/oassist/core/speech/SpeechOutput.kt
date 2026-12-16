@@ -60,10 +60,11 @@ fun selectedVoiceLanguage(voices: List<VoiceInfo>, voiceName: String?, storedLoc
  * Контракт каналов:
  * - `OFF` — молча;
  * - `SYSTEM_TTS` — Android TextToSpeech, фразы в `QUEUE_ADD` (очередь движка);
- * - `SCREEN_READER` — без звука: каждое завершённое предложение — в
- *   [screenReader] (очередь `TYPE_ANNOUNCEMENT` через
+ * - `SCREEN_READER` — без звука: готовый текст ответа подаётся целиком одним
+ *   анонсом в [screenReader] (очередь `TYPE_ANNOUNCEMENT` через
  *   `View.announceForAccessibility`, читает сам TalkBack — аналог TeamTalk
- *   `TTSENGINE_QTANNOUNCEMENT`);
+ *   `TTSENGINE_QTANNOUNCEMENT`); текст не делится на порции — иначе TalkBack
+ *   читает ответ отдельными кусками с паузами;
  * - `ONLINE_TTS` — отложен: фраза пропускается с логом, очередь не рвётся.
  *
  * Все методы неблокирующие (`speak` — один вызов TTS / постановка в очередь
@@ -406,8 +407,16 @@ class SpeechOutput(
         }
     }
 
-    /** Разбить текст на предложения и озвучить каждое. */
-    fun speakSentences(text: String) {
+    /**
+     * Озвучить готовый текст ответа: канал SCREEN_READER — весь текст целиком
+     * одним анонсом (TalkBack читает непрерывно, текст не делится на порции),
+     * остальные каналы — по предложениям (очередь движка).
+     */
+    fun speakText(text: String) {
+        if (channel == SpeechOutputChannel.SCREEN_READER) {
+            speak(text)
+            return
+        }
         SentenceSplitter.splitSentences(text).forEach { speak(it) }
     }
 

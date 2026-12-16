@@ -306,10 +306,12 @@ private fun OAssistApp(
                             agent = agent,
                         )
                     },
-                    speakSentence = { graph.speechOutput.speak(it) },
+                    speakText = { graph.speechOutput.speakText(it) },
                     stopSpeech = { graph.speechOutput.stop() },
                     isSpeaking = isSpeaking,
                     speakToolCalls = chatConfig?.effectiveTts()?.speakToolCalls ?: true,
+                    wholeText = chatConfig?.effectiveTts()?.channel ==
+                        ru.outsideproarts.oassist.core.model.SpeechOutputChannel.SCREEN_READER,
                     soundEnabled = chatConfig?.effectiveSoundEnabled() ?: true,
                     stt = chatConfig?.effectiveStt() ?: ru.outsideproarts.oassist.core.model.SttConfig.DEFAULT,
                     audioIn = chatAudioIn,

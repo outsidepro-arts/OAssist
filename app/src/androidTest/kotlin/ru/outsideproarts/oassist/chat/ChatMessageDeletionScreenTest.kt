@@ -185,7 +185,7 @@ class ChatMessageDeletionScreenTest {
             fixture.repository.appendTurn(id, StoredTurn(userText = "first", answer = "answer first"))
             fixture.repository.appendTurn(id, StoredTurn(userText = "second", answer = "answer second"))
             val spoken = mutableListOf<String>()
-            withScreen(fixture, id, "Source", speakSentence = { spoken.add(it) }) { vm, _ ->
+            withScreen(fixture, id, "Source", speakText = { spoken.add(it) }) { vm, _ ->
                 compose.waitUntil(10_000) { vm.turnStore.size == 2 }
                 awaitActionMenus(4)
                 // Жест: удержание на пузыре ответа первого хода (у него есть и откат).
@@ -258,7 +258,7 @@ class ChatMessageDeletionScreenTest {
         id: String?,
         title: String,
         releasePending: () -> Unit = {},
-        speakSentence: ((String) -> Unit)? = null,
+        speakText: ((String) -> Unit)? = null,
         action: (ChatSessionViewModel, MutableList<List<ChatMessage>>) -> Unit,
     ) {
         val previousRepository = checkNotNull(ChatHandle.get())
@@ -283,7 +283,7 @@ class ChatMessageDeletionScreenTest {
                         ChatScreen(
                             viewModel = vm,
                             soundEnabled = false,
-                            speakSentence = speakSentence,
+                            speakText = speakText,
                             sendMessage = { _, text, history, _, callback, pinCallback ->
                                 requests.add(history)
                                 val agent = AgentLoop(client, diagnostics = ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics)

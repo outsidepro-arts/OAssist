@@ -72,7 +72,6 @@ import ru.outsideproarts.oassist.core.model.ContextSource
 import ru.outsideproarts.oassist.core.model.ModelUserInput
 import ru.outsideproarts.oassist.core.model.StoredTurn
 import ru.outsideproarts.oassist.core.provider.ImageCodec
-import ru.outsideproarts.oassist.core.speech.SentenceSplitter
 import ru.outsideproarts.oassist.core.speech.SpeechHandle
 import ru.outsideproarts.oassist.core.ui.OAssistDimens
 import ru.outsideproarts.oassist.core.ui.components.ApprovalDialog
@@ -718,9 +717,7 @@ private fun ShareConversation(
                     )
                     val speakTurn: (() -> Unit)? = if (turn.answer.isNotBlank()) {
                         {
-                            SpeechHandle.get()?.let { speech ->
-                                SentenceSplitter.splitSentences(turn.answer).forEach { speech.speak(it) }
-                            }
+                            SpeechHandle.get()?.speakText(turn.answer)
                         }
                     } else {
                         null
@@ -756,9 +753,7 @@ private fun ShareConversation(
                         item {
                             val speakTurn: (() -> Unit)? = if (response.isNotBlank()) {
                                 {
-                                    SpeechHandle.get()?.let { speech ->
-                                        SentenceSplitter.splitSentences(response).forEach { speech.speak(it) }
-                                    }
+                                    SpeechHandle.get()?.speakText(response)
                                 }
                             } else {
                                 null

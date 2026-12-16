@@ -213,4 +213,60 @@ class AssistantAnswerSpeechTest {
         speaker.onFinish("Первое. Второе", false)
         assertEquals(listOf("Первое.", "Второе"), spoken)
     }
+
+    @Test
+    fun wholeTextAnswerIsSpokenAsOneSubmission() {
+        val spoken = mutableListOf<String>()
+        val speaker = AssistantAnswerSpeech(speak = { spoken += it }, wholeText = true)
+        speaker.onText("Первое. Второе", false)
+        assertTrue(spoken.isEmpty())
+        speaker.onFinish("Первое. Второе", false)
+        assertEquals(listOf("Первое. Второе"), spoken)
+    }
+
+    @Test
+    fun wholeTextTerminalFarewellIsSubmittedAsOneText() = runBlocking {
+        val events = mutableListOf<String>()
+        val speaker = AssistantAnswerSpeech(speak = { events += "stream:$it" }, wholeText = true)
+        speaker.onText("Пожалуйста! До встречи.", true)
+        speaker.onFinish("Пожалуйста! До встречи.", true)
+        val result = speaker.finishTerminal(true, { events += it; true }, { events += "drain" }, { events += "stop" })
+        assertTrue(result)
+        assertEquals(listOf("Пожалуйста! До встречи.", "drain"), events)
+    }
+
+    @Test
+    fun wholeTextErrorDeliversAccumulatedAnswer() {
+        val spoken = mutableListOf<String>()
+        val speaker = AssistantAnswerSpeech(speak = { spoken += it }, wholeText = true)
+        speaker.onText("Первое. Второе", false)
+        speaker.onError("Первое. Второе")
+        assertEquals(listOf("Первое. Второе"), spoken)
+    }
+
+    @Test
+    fun errorAfterTerminalFarewellDoesNotDuplicateAnswer() = runBlocking {
+        val events = mutableListOf<String>()
+        val speaker = AssistantAnswerSpeech(speak = { events += "stream:$it" }, wholeText = true)
+        speaker.onText("До встречи!", true)
+        // Ход дошёл до Finish: прощание заменяет ответ, подачу ведёт finishTerminal.
+        speaker.onFinish("До встречи!", true)
+        speaker.onError("До встречи!")
+        assertEquals(emptyList<String>(), events)
+
+        val result = speaker.finishTerminal(true, { events += "final:$it"; true }, { events += "drain" }, { events += "stop" })
+        assertTrue(result)
+        assertEquals(listOf("final:До встречи!", "drain"), events)
+    }
+
+    @Test
+    fun errorBeforeFinishDeliversFarewellTextAsAnswer() {
+        val spoken = mutableListOf<String>()
+        val speaker = AssistantAnswerSpeech(speak = { spoken += it }, wholeText = true)
+        speaker.onText("До встречи!", true)
+        // Ошибка после farewell-чанка, но до Finish: finishTerminal не выполнится,
+        // накопленное подаётся здесь — иначе не озвучилось бы ничего.
+        speaker.onError("До встречи!")
+        assertEquals(listOf("До встречи!"), spoken)
+    }
 }

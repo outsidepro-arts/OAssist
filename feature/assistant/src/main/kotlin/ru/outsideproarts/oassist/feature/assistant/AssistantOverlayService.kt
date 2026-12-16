@@ -57,7 +57,6 @@ import ru.outsideproarts.oassist.core.provider.collectSafe
 import ru.outsideproarts.oassist.core.provider.isEarlyRetryable
 import ru.outsideproarts.oassist.core.speech.AgentSound
 import ru.outsideproarts.oassist.core.speech.CaptureError
-import ru.outsideproarts.oassist.core.speech.SentenceSplitter
 import ru.outsideproarts.oassist.core.speech.SoundHandle
 import ru.outsideproarts.oassist.core.speech.SpeechHandle
 import ru.outsideproarts.oassist.core.speech.SttError
@@ -860,7 +859,8 @@ private val sessionTurnsLock = Any()
                     speakToolCalls = tts.speakToolCalls,
                 )
                 val answerSpeaker = AssistantAnswerSpeech(
-                    speak = { if (autoSpeak) speech?.speak(it) },
+                    speak = { if (autoSpeak) speech?.speakText(it) },
+                    wholeText = tts.channel == ru.outsideproarts.oassist.core.model.SpeechOutputChannel.SCREEN_READER,
                 )
                 val screenImage = session.screenImage
                 val screenContext = session.screenContext
@@ -983,6 +983,9 @@ private val sessionTurnsLock = Any()
                     }
                 }
                 if (error != null) {
+                    // Политика подачи при обрыве — в спикере: канал SCREEN_READER получает
+                    // накопленный ответ целиком, обычный режим молчит (как раньше).
+                    answerSpeaker.onError(timeline.answerText)
                     val net = ru.outsideproarts.oassist.core.net.NetworkHandle.get()
                     if (net != null && !net.isOnline.value && error.isEarlyRetryable() &&
                         timeline.isEmpty
@@ -1136,7 +1139,7 @@ private val sessionTurnsLock = Any()
     private fun onSpeakAnswer() {
         val text = answer
         if (text.isBlank()) return
-        SentenceSplitter.splitSentences(text).forEach { speech?.speak(it) }
+        speech?.speakText(text)
     }
 
     /**

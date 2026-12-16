@@ -82,7 +82,6 @@ import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.provider.collectSafe
 import ru.outsideproarts.oassist.core.provider.isEarlyRetryable
 import ru.outsideproarts.oassist.core.speech.AgentSound
-import ru.outsideproarts.oassist.core.speech.SentenceSplitter
 import ru.outsideproarts.oassist.core.speech.SoundHandle
 import ru.outsideproarts.oassist.core.speech.StreamSpeaker
 import ru.outsideproarts.oassist.core.model.SttConfig
@@ -142,13 +141,18 @@ fun ChatScreen(
         suspend (ru.outsideproarts.oassist.core.model.PinChange) -> Unit,
     ) -> AgentSession,
     modifier: Modifier = Modifier,
-    /** Озвучить одно завершённое предложение (неблокирующе). Null — озвучка выключена. */
-    speakSentence: ((String) -> Unit)? = null,
+    /**
+     * Озвучить текст ответа (неблокирующе): канал речи решает, целиком или по
+     * предложениям (см. SpeechOutput.speakText). Null — озвучка выключена.
+     */
+    speakText: ((String) -> Unit)? = null,
     /** Стоп / barge-in для озвучки. */
     stopSpeech: (() -> Unit)? = null,
     isSpeaking: Boolean = false,
     /** Озвучивать комментарии к вызовам тулов (флаг TtsConfig режима). Тип тула нем всегда. */
     speakToolCalls: Boolean = true,
+    /** Канал SCREEN_READER: ответ подаётся целиком на Finish, не порциями по предложениям. */
+    wholeText: Boolean = false,
     /** Звуковое сопровождение действий агента (флаг ModeConfig режима). */
     soundEnabled: Boolean = true,
     /** Голосовой ввод режима (движок + язык). */
@@ -413,12 +417,13 @@ fun ChatScreen(
             // Разделение в синтезе: комментарии и ответ — два независимых спикера
             // с собственными счётчиками; reasoning и тулы немы всегда.
             val thoughtSpeaker = StreamSpeaker(
-                speak = { speakSentence?.invoke(it) },
+                speak = { speakText?.invoke(it) },
                 speakToolCalls = speakToolCalls,
             )
             val answerSpeaker = StreamSpeaker(
-                speak = { speakSentence?.invoke(it) },
+                speak = { speakText?.invoke(it) },
                 speakToolCalls = true,
+                wholeText = wholeText,
             )
             fun publish(streaming: Boolean) {
                 // Пузырь адресуется по turnId, а не позицией: стирание других
@@ -545,6 +550,9 @@ fun ChatScreen(
                 }
             }
             if (error != null) {
+                // Политика подачи при обрыве — в спикере: канал SCREEN_READER получает
+                // накопленный ответ целиком, обычный режим молчит (как раньше).
+                answerSpeaker.onError(timeline.answerText)
                 val net = ru.outsideproarts.oassist.core.net.NetworkHandle.get()
                 if (net != null && !net.isOnline.value && error.isEarlyRetryable() &&
                     timeline.isEmpty
@@ -1216,7 +1224,7 @@ fun ChatScreen(
                         }
                     } else {
                         items(messages) { item ->
-                            val canSpeak = speakSentence != null &&
+                            val canSpeak = speakText != null &&
                                 item.role == ChatRole.ASSISTANT &&
                                 item.answer.isNotBlank()
                             // Действия доступны только для записанных/завершённых ходов:
@@ -1227,9 +1235,7 @@ fun ChatScreen(
                                 item = item,
                                 onSpeak = if (canSpeak) {
                                     {
-                                        SentenceSplitter.splitSentences(item.answer).forEach {
-                                            speakSentence?.invoke(it)
-                                        }
+                                        speakText?.invoke(item.answer)
                                     }
                                 } else {
                                     null

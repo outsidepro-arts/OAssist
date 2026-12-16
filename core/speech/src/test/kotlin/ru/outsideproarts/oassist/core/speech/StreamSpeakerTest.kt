@@ -71,6 +71,74 @@ class StreamSpeakerTest {
         speaker.onText("Раз.", false)
         assertEquals(listOf("Раз.", "Раз."), said)
     }
+
+    @Test
+    fun wholeText_speaksOnceAtFinish_notIncrementally() {
+        val said = mutableListOf<String>()
+        val speaker = StreamSpeaker(said::add, wholeText = true)
+        speaker.onText("Первое.", false)
+        speaker.onText("Первое. Второе", false)
+        assertEquals(emptyList<String>(), said)
+        speaker.onFinish("Первое. Второе")
+        assertEquals(listOf("Первое. Второе"), said)
+    }
+
+    @Test
+    fun wholeText_serviceLinesNeverSpoken() {
+        val said = mutableListOf<String>()
+        val speaker = StreamSpeaker(said::add, wholeText = true)
+        val full = "Ищу. \n[contact_find]\nГотово."
+        speaker.onText(full, false)
+        speaker.onFinish(full)
+        assertEquals(listOf("Ищу. \nГотово."), said)
+    }
+
+    @Test
+    fun wholeText_finishIsNotRepeated() {
+        val said = mutableListOf<String>()
+        val speaker = StreamSpeaker(said::add, wholeText = true)
+        speaker.onFinish("Ответ готов.")
+        speaker.onFinish("Ответ готов.")
+        assertEquals(listOf("Ответ готов."), said)
+    }
+
+    @Test
+    fun wholeText_reset_startsOver() {
+        val said = mutableListOf<String>()
+        val speaker = StreamSpeaker(said::add, wholeText = true)
+        speaker.onFinish("Раз.")
+        speaker.reset()
+        speaker.onFinish("Раз.")
+        assertEquals(listOf("Раз.", "Раз."), said)
+    }
+
+    @Test
+    fun wholeText_onError_deliversAccumulatedOnce() {
+        val said = mutableListOf<String>()
+        val speaker = StreamSpeaker(said::add, wholeText = true)
+        speaker.onText("Первое. Второе", false)
+        assertEquals(emptyList<String>(), said)
+        speaker.onError("Первое. Второе")
+        assertEquals(listOf("Первое. Второе"), said)
+    }
+
+    @Test
+    fun wholeText_onError_afterFinish_isNotRepeated() {
+        val said = mutableListOf<String>()
+        val speaker = StreamSpeaker(said::add, wholeText = true)
+        speaker.onFinish("Ответ готов.")
+        speaker.onError("Ответ готов.")
+        assertEquals(listOf("Ответ готов."), said)
+    }
+
+    @Test
+    fun onError_doesNotDeliverTail_inSentenceMode() {
+        val said = mutableListOf<String>()
+        val speaker = StreamSpeaker(said::add)
+        speaker.onText("Готовое. Недописанное", false)
+        speaker.onError("Готовое. Недописанное")
+        assertEquals(listOf("Готовое."), said)
+    }
 }
 
 class StripServiceLinesTest {

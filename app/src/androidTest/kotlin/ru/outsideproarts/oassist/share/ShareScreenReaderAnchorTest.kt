@@ -28,6 +28,7 @@ class ShareScreenReaderAnchorTest {
 
     private class RecordingSpeechHandle(private val anchor: AtomicReference<View?>) : SpeechHandle {
         override fun speak(sentence: String) = Unit
+        override fun speakText(text: String) = Unit
         override suspend fun speakWhenReady(text: String): Boolean = false
         override suspend fun awaitIdle() = Unit
         override fun stop() = Unit
