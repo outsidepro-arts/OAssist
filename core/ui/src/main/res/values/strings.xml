@@ -97,7 +97,7 @@
     <string name="chats_empty">Нет сохранённых чатов</string>
     <string name="chats_no_matches">Ничего не найдено</string>
     <string name="msg_role_user">Вы</string>
-    <string name="msg_role_assistant">Ассистент</string>
+    <string name="msg_role_assistant">Агент</string>
     <string name="msg_voice_message">Голосовое сообщение (%1$d с)</string>
     <string name="msg_work_title">Ход работы</string>
     <string name="msg_expanded">Развёрнут</string>
@@ -106,11 +106,13 @@
     <string name="msg_tool_result">Готово: %1$s</string>
     <string name="msg_image_attached">Изображение</string>
     <string name="msg_actions_menu">Действия с сообщением</string>
+    <string name="msg_action_copy">Копировать</string>
+    <string name="msg_copy_done">Скопировано</string>
     <string name="msg_action_delete">Удалить сообщение</string>
     <string name="msg_action_rollback">Откатиться к этому сообщению</string>
     <string name="msg_action_regenerate">Повторить</string>
     <string name="msg_delete_title">Удалить сообщение?</string>
-    <string name="msg_delete_message">Сообщение вместе с ответом ассистента и «Ходом работы» будут удалены безвозвратно, включая историю для модели.</string>
+    <string name="msg_delete_message">Сообщение вместе с ответом агента и «Ходом работы» будут удалены безвозвратно, включая историю для модели.</string>
     <string name="msg_delete_confirm">Удалить</string>
     <string name="msg_rollback_title">Откатиться к этому сообщению?</string>
     <string name="msg_rollback_message">Все сообщения после выбранного будут удалены безвозвратно. История для модели продолжится с выбранного сообщения.</string>

@@ -54,6 +54,8 @@ data class StoredTurn(
     val userText: String = "",
     val userAudio: AudioPart? = null,
     val userImages: List<ImagePart> = emptyList(),
+    /** Файлы-вложения реплики пользователя (Share): байтами, как [userImages]. */
+    val userFiles: List<FilePart> = emptyList(),
     /** Закрепление реплики пользователя (медиа не усекаются, см. [MessagePin]). */
     val userPin: MessagePin? = null,
     /** Полотно «Ход работы» в хронологии (мыслевые блоки чередуются с тулами). */
@@ -74,6 +76,7 @@ data class StoredTurn(
             content = modelUserInput?.requestText ?: userText,
             audio = userAudio,
             images = userImages,
+            files = userFiles,
             pin = userPin,
             contextData = modelUserInput?.context.orEmpty(),
         ),

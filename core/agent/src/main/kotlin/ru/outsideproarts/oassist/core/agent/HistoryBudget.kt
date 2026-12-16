@@ -21,3 +21,23 @@ fun trimHistoryAudio(messages: List<ChatMessage>): List<ChatMessage> {
         }
     }
 }
+
+/** Заметка модели о вырезанных файлах (как [IMAGE_REMOVED_NOTE] — идёт в контекст, не в UI). */
+const val FILE_REMOVED_NOTE = "[вложение удалено из истории]"
+
+/**
+ * Файлы в истории для модели: байты base64 (десятки МБ на видео) — держим
+ * только у последнего сообщения с файлами, у старых снимаются с заметкой в
+ * тексте. Закреплённые сообщения ([ChatMessage.pin]) сохраняют файлы
+ * независимо от позиции. Pure — тестируется на JVM.
+ */
+fun trimHistoryFiles(messages: List<ChatMessage>): List<ChatMessage> {
+    val lastFilesIndex = messages.indexOfLast { it.files.isNotEmpty() }
+    return messages.mapIndexed { index, message ->
+        if (message.files.isEmpty() || index == lastFilesIndex || message.pin != null) {
+            message
+        } else {
+            message.copy(files = emptyList(), content = message.content + "\n" + FILE_REMOVED_NOTE)
+        }
+    }
+}

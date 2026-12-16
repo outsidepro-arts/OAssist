@@ -14,6 +14,7 @@ import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.model.ContextData
 import ru.outsideproarts.oassist.core.model.ContextSource
+import ru.outsideproarts.oassist.core.model.FilePart
 import ru.outsideproarts.oassist.core.model.ImagePart
 import ru.outsideproarts.oassist.core.model.MessagePin
 import ru.outsideproarts.oassist.core.model.ModelUserInput
@@ -55,6 +56,7 @@ class TurnCodecTest {
         userText = "Какой статус?",
         userAudio = AudioPart(wavBase64 = base64("WAV"), durationSec = 2),
         userImages = listOf(ImagePart(imageBase64 = base64("IMG"), width = 100, height = 50)),
+        userFiles = listOf(FilePart(name = "report.pdf", mimeType = "application/pdf", dataBase64 = base64("PDF"))),
         work = listOf(
             WorkEvent.Thought("Смотрю…"),
             WorkEvent.Tool(
@@ -89,6 +91,10 @@ class TurnCodecTest {
         assertEquals(2, restored.userAudio?.durationSec)
         assertEquals(base64("IMG"), restored.userImages.single().imageBase64)
         assertEquals(100, restored.userImages.single().width)
+        // Файл-вложение: байты и исходное имя переживают перезапись payload.
+        assertEquals(base64("PDF"), restored.userFiles.single().dataBase64)
+        assertEquals("report.pdf", restored.userFiles.single().name)
+        assertEquals("application/pdf", restored.userFiles.single().mimeType)
         // Хронологическое полотно: мысль → тул (порядок сохраняется).
         assertEquals(2, restored.work.size)
         assertEquals("Смотрю…", (restored.work[0] as WorkEvent.Thought).text)

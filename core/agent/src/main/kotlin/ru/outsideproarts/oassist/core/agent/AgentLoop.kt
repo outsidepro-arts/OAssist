@@ -105,6 +105,8 @@ class AgentLoop(
         audio: ru.outsideproarts.oassist.core.model.AudioPart? = null,
         /** Образы к user-сообщению (Share-вложения, скриншоты). Null — без образов. */
         images: List<ru.outsideproarts.oassist.core.model.ImagePart>? = null,
+        /** Файлы к user-сообщению (Share-вложения: документы, видео, аудиофайлы). Null — без файлов. */
+        files: List<ru.outsideproarts.oassist.core.model.FilePart>? = null,
         /** Ровно один терминальный transcript, включая ошибку/отмену; callback не должен бросать. */
         onTurnMessages: ((List<ChatMessage>) -> Unit)? = null,
         promptContext: List<ContextData> = emptyList(),
@@ -125,13 +127,14 @@ class AgentLoop(
         try {
         val currentInput = modelUserInput ?: ModelUserInput(userMessage)
         val messages = buildList {
-            addAll(trimHistoryAudio(history))
+            addAll(trimHistoryFiles(trimHistoryAudio(history)))
             add(
                 ChatMessage(
                     ChatRole.USER,
                     currentInput.requestText,
                     audio = audio,
                     images = images.orEmpty(),
+                    files = files.orEmpty(),
                     contextData = currentInput.context,
                 ),
             )

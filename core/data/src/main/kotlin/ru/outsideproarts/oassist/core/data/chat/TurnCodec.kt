@@ -31,6 +31,8 @@ internal data class TurnPayload(
     val modelUserInput: ModelUserInputJson? = null,
     val userAudio: MediaJson? = null,
     val userImages: List<MediaJson> = emptyList(),
+    /** Файлы-вложения реплики пользователя (Share); отсутствие поля у старых ходов — без файлов. */
+    val userFiles: List<MediaJson> = emptyList(),
     /** Закрепление реплики пользователя; отсутствие поля у старых ходов — не закреплено. */
     val userPin: MessagePin? = null,
     /** Новое полотно (мыслевые блоки + тулы в хронологии); null — legacy-ход. */
@@ -124,6 +126,8 @@ internal data class MediaJson(
     val width: Int = 0,
     val height: Int = 0,
     val durationSec: Int = 0,
+    /** Исходное имя файла вложения; для аудио/картинок пусто. */
+    val name: String = "",
 )
 
 /**
@@ -149,6 +153,9 @@ object TurnCodec {
             userAudio = turn.userAudio?.let { media.writeAudio(chatId, turnId, it)?.toJson() },
             userImages = turn.userImages.mapIndexedNotNull { index, image ->
                 media.writeImage(chatId, turnId, "u$index", image)?.toJson()
+            },
+            userFiles = turn.userFiles.mapIndexedNotNull { index, file ->
+                media.writeFile(chatId, turnId, "f$index", file)?.toJson()
             },
             userPin = turn.userPin,
             work = turn.work.mapIndexed { index, event -> event.toJson(chatId, turnId, index, media) },
@@ -190,6 +197,7 @@ object TurnCodec {
             },
             userAudio = dto.userAudio?.toRef()?.let { media.readAudio(it) },
             userImages = dto.userImages.mapNotNull { it.toRef()?.let(media::readImage) },
+            userFiles = dto.userFiles.mapNotNull { it.toRef()?.let(media::readFile) },
             userPin = dto.userPin,
             work = decodeWork(dto, media),
             answer = dto.answer,
@@ -294,8 +302,8 @@ object TurnCodec {
         text = text,
     )
 
-    private fun MediaJson.toRef(): MediaRef? = MediaRef(path, mimeType, width, height, durationSec)
+    private fun MediaJson.toRef(): MediaRef? = MediaRef(path, mimeType, width, height, durationSec, name)
         .takeIf { it.path.isNotEmpty() }
 
-    private fun MediaRef.toJson(): MediaJson = MediaJson(path, mimeType, width, height, durationSec)
+    private fun MediaRef.toJson(): MediaJson = MediaJson(path, mimeType, width, height, durationSec, name)
 }

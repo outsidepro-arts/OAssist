@@ -573,4 +573,23 @@ class RoutingModelClientTest {
             engine.close()
         }
     }
+
+    @Test
+    fun resolvedProtocol_reportsProtocolTheRequestWillUse() = runTest {
+        var manual: ModelProtocol? = null
+        val engine = http { respond("unused", status = HttpStatusCode.NotFound) }
+        try {
+            val client = ModelClient.create(ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics,
+                profile(null), emptySecrets, engine, protocolOverride = { manual })
+            // Авто-резолв: override каталога → эвристика по id.
+            assertEquals(ModelProtocol.ANTHROPIC_MESSAGES, client.resolvedProtocol("claude-sonnet"))
+            assertEquals(ModelProtocol.GEMINI_GENERATE, client.resolvedProtocol("gemini-2.5-flash"))
+            assertEquals(ModelProtocol.OPENAI_COMPLETIONS, client.resolvedProtocol("deepseek-v4"))
+            // Ручной override важнее эвристики.
+            manual = ModelProtocol.OPENAI_RESPONSES
+            assertEquals(ModelProtocol.OPENAI_RESPONSES, client.resolvedProtocol("claude-sonnet"))
+        } finally {
+            engine.close()
+        }
+    }
 }

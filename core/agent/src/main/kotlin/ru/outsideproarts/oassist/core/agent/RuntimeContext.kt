@@ -8,6 +8,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.model.ContextData
+import ru.outsideproarts.oassist.core.model.ContextSource
 import ru.outsideproarts.oassist.core.model.MessagePin
 import ru.outsideproarts.oassist.core.model.ModelUserInput
 import ru.outsideproarts.oassist.core.model.currentMessageId
@@ -218,7 +219,12 @@ private fun historicalData(message: ChatMessage, id: String?): ChatMessage = Cha
             "kind" to JsonPrimitive("history"),
             "sourceRole" to JsonPrimitive(message.role.name.lowercase()),
             "content" to JsonPrimitive(message.content),
-            "context" to runtimeJson.encodeToJsonElement(message.contextData),
+            // SHARED_CONTENT доставляется только текущим запросом: повторы в
+            // исторических конвертах умножали бы тяжёлое описание общего
+            // контента (до сотен КБ на ход) в каждом следующем запросе.
+            "context" to runtimeJson.encodeToJsonElement(
+                message.contextData.filterNot { it.source == ContextSource.SHARED_CONTENT },
+            ),
         ) + addressFields(id, message.pin),
     ),
     audio = message.audio,

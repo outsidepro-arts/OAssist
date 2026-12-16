@@ -36,11 +36,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,15 +71,20 @@ import ru.outsideproarts.oassist.core.model.ChatSortOrder
 import ru.outsideproarts.oassist.core.model.ChatSummary
 import ru.outsideproarts.oassist.core.model.ContextData
 import ru.outsideproarts.oassist.core.model.ContextSource
+import ru.outsideproarts.oassist.core.model.FilePart
+import ru.outsideproarts.oassist.core.model.ImagePart
+import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.model.ModelUserInput
 import ru.outsideproarts.oassist.core.model.StoredTurn
 import ru.outsideproarts.oassist.core.provider.ImageCodec
+import ru.outsideproarts.oassist.core.provider.supportsFileMime
 import ru.outsideproarts.oassist.core.speech.SpeechHandle
 import ru.outsideproarts.oassist.core.ui.OAssistDimens
 import ru.outsideproarts.oassist.core.ui.components.ApprovalDialog
 import ru.outsideproarts.oassist.core.ui.components.ChatDeleteDialog
 import ru.outsideproarts.oassist.core.ui.components.ChatInputButton
 import ru.outsideproarts.oassist.core.ui.components.ChatMessageBubble
+import ru.outsideproarts.oassist.core.ui.components.rememberAnswerCopier
 import ru.outsideproarts.oassist.core.ui.components.ChatPickerList
 import ru.outsideproarts.oassist.core.ui.components.ChatScrollRequester
 import ru.outsideproarts.oassist.core.ui.components.ChatScrollToEndButton
@@ -92,6 +99,24 @@ import ru.outsideproarts.oassist.core.ui.theme.OAssistTheme
 import ru.outsideproarts.oassist.feature.settings.ModeConfigRoute
 
 private const val SHARE_MAX_IMAGES = 4
+
+/**
+ * Файлы (документы, видео, аудио): число и размеры капаются лимитами запросов
+ * провайдеров (inline-вложения Gemini — ~20 МБ на весь запрос). Не влезшее
+ * уходит метаданными — см. [SharedFile].
+ */
+private const val SHARE_MAX_FILES = 4
+private const val SHARE_MAX_FILE_BYTES = 4 * 1024 * 1024
+private const val SHARE_MAX_FILES_TOTAL_BYTES = 8 * 1024 * 1024
+private const val SHARE_TEXT_FILE_MAX_BYTES = 400 * 1024
+private const val SHARE_TEXT_FILE_MAX_CHARS = 100_000
+private const val SHARE_BYTES_PER_MB = 1024 * 1024
+
+/** Расширения текстовых форматов, которые читаются в контекст как текст. */
+private val SHARE_TEXT_FILE_EXTENSIONS = setOf(
+    "txt", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml", "log", "srt",
+    "html", "htm", "css", "js", "ts", "kt", "java", "py", "sh", "sql", "ini", "conf", "properties",
+)
 
 internal suspend fun loadShareImages(
     resolver: android.content.ContentResolver,
@@ -118,6 +143,148 @@ internal suspend fun loadShareImages(
         image
     }
 }
+
+/**
+ * Файл общего доступа. Текстовый формат читается текстом в контекст запроса
+ * (работает на любом протоколе); бинарник уходит байтами ([FilePart]) по
+ * возможностям провода. Оба null — содержимое недоступно, причина в
+ * [unavailable] (лимит размера/числа либо файл не читается).
+ */
+data class SharedFile(
+    val name: String,
+    val mimeType: String,
+    val text: String? = null,
+    val part: FilePart? = null,
+    val unavailable: SharedFileUnavailable? = null,
+)
+
+/** Причина недоступности содержимого файла: уходит в заметку модели и в UI. */
+enum class SharedFileUnavailable {
+    /** Превышен лимит размера файла. */
+    TOO_LARGE,
+
+    /** Превышен суммарный лимит вложений. */
+    TOTAL_LIMIT,
+
+    /** Файл сверх лимита числа файлов. */
+    TOO_MANY,
+
+    /** Файл не удалось прочитать (сбой потока или доступа). */
+    UNREADABLE,
+}
+
+/** Итог чтения вложений сессии: изображения и файлы. */
+data class ShareAttachments(
+    val images: List<ImagePart> = emptyList(),
+    val files: List<SharedFile> = emptyList(),
+)
+
+/**
+ * Чтение файлов общего доступа: текстовые форматы — текстом (с капом длины),
+ * бинарные — байтами в [FilePart] (кап на файл и суммарный), не влезшее и
+ * нечитаемое — метаданными. Ошибка чтения одного файла не роняет остальные.
+ */
+internal suspend fun loadShareFiles(
+    resolver: android.content.ContentResolver,
+    uris: List<Uri>,
+): List<SharedFile> = withContext(Dispatchers.IO) {
+    var totalBytes = 0
+    uris.mapIndexed { index, uri ->
+        val name = runCatching { displayName(resolver, uri) }.getOrNull() ?: "file${index + 1}"
+        val mime = runCatching { resolver.getType(uri) }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: "application/octet-stream"
+        try {
+            if (index >= SHARE_MAX_FILES) {
+                SharedFile(name, mime, unavailable = SharedFileUnavailable.TOO_MANY)
+            } else if (isTextFile(name, mime)) {
+                val read = readShareStream(resolver, uri, SHARE_TEXT_FILE_MAX_BYTES)
+                SharedFile(
+                    name = name,
+                    mimeType = mime,
+                    text = read?.let {
+                        val full = it.bytes.toString(Charsets.UTF_8)
+                        val body = full.take(SHARE_TEXT_FILE_MAX_CHARS)
+                        if (it.complete && body.length == full.length) body else "$body…"
+                    },
+                    unavailable = if (read == null) SharedFileUnavailable.UNREADABLE else null,
+                )
+            } else {
+                val read = readShareStream(resolver, uri, SHARE_MAX_FILE_BYTES)
+                val part = read
+                    ?.takeIf { it.complete && totalBytes + it.bytes.size <= SHARE_MAX_FILES_TOTAL_BYTES }
+                    ?.let {
+                        totalBytes += it.bytes.size
+                        FilePart(name, mime, java.util.Base64.getEncoder().encodeToString(it.bytes))
+                    }
+                val unavailable = when {
+                    read == null -> SharedFileUnavailable.UNREADABLE
+                    !read.complete -> SharedFileUnavailable.TOO_LARGE
+                    part == null -> SharedFileUnavailable.TOTAL_LIMIT
+                    else -> null
+                }
+                SharedFile(name = name, mimeType = mime, part = part, unavailable = unavailable)
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Ошибка чтения одного файла не роняет остальные: уходит метаданными.
+            SharedFile(name, mime, unavailable = SharedFileUnavailable.UNREADABLE)
+        }
+    }
+}
+
+/** Результат чтения вложения: байты не длиннее лимита и признак полного чтения. */
+private class ShareRead(val bytes: ByteArray, val complete: Boolean)
+
+/**
+ * Чтение вложения с капом; null — ошибка чтения или сбой потока. Отмена
+ * пробрасывается: закрытие descriptor-стрима идёт из [invokeOnCancellation].
+ */
+private suspend fun readShareStream(
+    resolver: android.content.ContentResolver,
+    uri: Uri,
+    limit: Int,
+): ShareRead? {
+    val input = runCatching { resolver.openInputStream(uri) }.getOrNull() ?: return null
+    return suspendCancellableCoroutine { continuation ->
+        // Android descriptor streams signal blocked readers when closed. Cancellation
+        // must close here: the reader cannot reach use's finally while waiting for EOF.
+        continuation.invokeOnCancellation { runCatching { input.close() } }
+        val result = runCatching {
+            input.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var complete = true
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    if (out.size() + read > limit) {
+                        complete = false
+                        break
+                    }
+                    out.write(buffer, 0, read)
+                }
+                ShareRead(out.toByteArray(), complete)
+            }
+        }
+        val failure = result.exceptionOrNull()
+        when {
+            failure is CancellationException -> continuation.resumeWith(Result.failure(failure))
+            failure != null -> continuation.resumeWith(Result.success(null))
+            else -> continuation.resumeWith(result)
+        }
+    }
+}
+
+private fun displayName(resolver: android.content.ContentResolver, uri: Uri): String? = runCatching {
+    resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+    }
+}.getOrNull()?.takeIf { it.isNotBlank() }
+
+private fun isTextFile(name: String, mimeType: String): Boolean =
+    mimeType.startsWith("text/", ignoreCase = true) ||
+        name.substringAfterLast('.', "").lowercase() in SHARE_TEXT_FILE_EXTENSIONS
 
 class ShareActivity : AppCompatActivity() {
 
@@ -158,7 +325,8 @@ data class SharePayload(
     val imageUris: List<Uri>,
     val otherUris: List<Uri>,
 ) {
-    val unsupported: Boolean get() = otherUris.isNotEmpty() || imageUris.size > SHARE_MAX_IMAGES
+    /** Файлы принимаются любыми; блокирует только переполнение изображений. */
+    val unsupported: Boolean get() = imageUris.size > SHARE_MAX_IMAGES
     val isEmpty: Boolean
         get() = text.isNullOrBlank() && imageUris.isEmpty() && otherUris.isEmpty()
 
@@ -189,10 +357,15 @@ data class SharePayload(
 }
 
 /** Локализованные шаблоны описания общего контента; собираются в UI. */
-private data class SharePromptTemplates(
+internal data class SharePromptTemplates(
     val text: String,
     val image: String,
     val file: String,
+    val fileText: String,
+    val fileTooLarge: String,
+    val fileTotalLimit: String,
+    val fileTooMany: String,
+    val fileUnreadable: String,
 )
 
 /**
@@ -214,39 +387,89 @@ private fun showShareToast(context: android.content.Context, toast: ShareToast) 
     Toast.makeText(context, text, duration).show()
 }
 
-/** Сборка хода из полученного контента и вопроса; строки уже локализованы. */
-private fun buildShareAsk(
+/**
+ * Сборка хода из полученного контента и вопроса; строки уже локализованы.
+ * Вложения фиксируются в запросе (для повтора генерации), описание общего
+ * контента сохраняется в [ModelUserInput]: повтор старого хода должен
+ * восстанавливать исходное описание, а не текущий payload сессии.
+ */
+internal fun buildShareAsk(
     payload: SharePayload,
     query: String,
     templates: SharePromptTemplates,
+    images: List<ImagePart>,
+    files: List<SharedFile>,
 ): ShareAskRequest {
     val contentDesc = buildString {
         payload.text?.let { append(String.format(templates.text, it)) }
         payload.imageUris.forEach { append(String.format(templates.image, it)) }
-        payload.otherUris.forEach { append(String.format(templates.file, it)) }
+        files.forEach { file ->
+            val label = "${file.name} (${file.mimeType})"
+            when {
+                file.text != null -> append(String.format(templates.fileText, file.name, file.text))
+                file.part != null -> append(String.format(templates.file, label))
+                // Недоступное содержимое — с точной причиной: лимиты и сбой
+                // чтения различаются для модели и для пользователя.
+                else -> append(
+                    when (file.unavailable) {
+                        SharedFileUnavailable.TOO_LARGE ->
+                            String.format(templates.fileTooLarge, label, SHARE_MAX_FILE_BYTES / SHARE_BYTES_PER_MB)
+                        SharedFileUnavailable.TOTAL_LIMIT ->
+                            String.format(templates.fileTotalLimit, label, SHARE_MAX_FILES_TOTAL_BYTES / SHARE_BYTES_PER_MB)
+                        SharedFileUnavailable.TOO_MANY ->
+                            String.format(templates.fileTooMany, label, SHARE_MAX_FILES)
+                        SharedFileUnavailable.UNREADABLE, null ->
+                            String.format(templates.fileUnreadable, label)
+                    }
+                )
+            }
+        }
     }
     // Вопрос уходит сырым текстом (как в Chat); общий контент не входит в текст
     // сообщения — он передаётся данными контекста запроса (см. ShareSessionViewModel).
-    val modelInput = ModelUserInput(requestText = query)
-    return ShareAskRequest(query = query, userMsg = query, modelInput = modelInput, contentDesc = contentDesc)
+    val modelInput = ModelUserInput(
+        requestText = query,
+        context = if (contentDesc.isBlank()) {
+            emptyList()
+        } else {
+            listOf(ContextData(ContextSource.SHARED_CONTENT, contentDesc))
+        },
+    )
+    return ShareAskRequest(
+        query = query,
+        userMsg = query,
+        modelInput = modelInput,
+        contentDesc = contentDesc,
+        images = images,
+        files = files.mapNotNull { it.part },
+    )
 }
 
 /**
- * Восстановление запроса по записанному ходу для повтора генерации: ввод
- * (текст/аудио/модельный ввод) берётся из хода, общий контент — из того же
- * payload сессии, что и при исходной отправке.
+ * Восстановление запроса по записанному ходу для повтора генерации: ввод и
+ * вложения берутся из хода — текущий share-интент может не иметь к нему
+ * отношения (другой файл, другой чат). Описание общего контента — из
+ * записанного контекста хода; для legacy-ходов без него собирается из
+ * текущего payload (прежнее поведение).
  */
-private fun shareAskOf(
+internal fun shareAskOf(
     payload: SharePayload,
     templates: SharePromptTemplates,
+    files: List<SharedFile>,
     turn: ru.outsideproarts.oassist.core.model.StoredTurn,
-): ShareAskRequest = ShareAskRequest(
-    query = turn.userText,
-    userMsg = turn.userText,
-    modelInput = turn.modelUserInput ?: ModelUserInput(turn.userText),
-    contentDesc = buildShareAsk(payload, "", templates).contentDesc,
-    audio = turn.userAudio,
-)
+): ShareAskRequest {
+    val storedContent = turn.modelUserInput?.context.orEmpty()
+        .firstOrNull { it.source == ContextSource.SHARED_CONTENT }?.text
+    return ShareAskRequest(
+        query = turn.userText,
+        userMsg = turn.userText,
+        modelInput = turn.modelUserInput ?: ModelUserInput(turn.userText),
+        contentDesc = storedContent ?: buildShareAsk(payload, "", templates, emptyList(), files).contentDesc,
+        audio = turn.userAudio,
+        images = turn.userImages,
+        files = turn.userFiles,
+    )
+}
 
 /**
  * Шаринг в два экрана: список диалогов («Новый чат» + сохранённые, без записи
@@ -281,6 +504,11 @@ private fun ShareFlow(payload: SharePayload) {
         text = stringResource(R.string.share_prompt_text),
         image = stringResource(R.string.share_prompt_image),
         file = stringResource(R.string.share_prompt_file),
+        fileText = stringResource(R.string.share_prompt_file_text),
+        fileTooLarge = stringResource(R.string.share_prompt_file_too_large),
+        fileTotalLimit = stringResource(R.string.share_prompt_file_total_limit),
+        fileTooMany = stringResource(R.string.share_prompt_file_too_many),
+        fileUnreadable = stringResource(R.string.share_prompt_file_unreadable),
     )
 
     // Голосовой ввод — общий контроллер (toggle-STT, hold-to-talk, разрешения),
@@ -288,6 +516,34 @@ private fun ShareFlow(payload: SharePayload) {
     var voiceStt by remember { mutableStateOf(ru.outsideproarts.oassist.core.model.SttConfig.DEFAULT) }
     var voiceAudioIn by remember { mutableStateOf(false) }
     var voiceSoundEnabled by remember { mutableStateOf(true) }
+    // Протокол модели — для предупреждений о недоставке вложений; null — неизвестен.
+    // Перечитывается при возврате из «Настроек режима» (включая открытые из MainActivity
+    // по mode_config/{mode}) и при возобновлении активности: предупреждения должны
+    // следовать за выбором модели, а не за протоколом на момент входа в шаринг.
+    var fileProtocol by remember { mutableStateOf<ModelProtocol?>(null) }
+    LaunchedEffect(showModeSettings) {
+        if (showModeSettings) return@LaunchedEffect
+        val factory = runCatching { AgentFactory.get() }.getOrNull() ?: return@LaunchedEffect
+        fileProtocol = runCatching {
+            factory.protocolFor(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
+        }.getOrNull()
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val protocolScope = rememberCoroutineScope()
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                protocolScope.launch {
+                    val factory = runCatching { AgentFactory.get() }.getOrNull() ?: return@launch
+                    fileProtocol = runCatching {
+                        factory.protocolFor(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
+                    }.getOrNull()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(Unit) {
         val factory = runCatching { AgentFactory.get() }.getOrNull() ?: return@LaunchedEffect
         val config = runCatching { factory.modeConfig(ru.outsideproarts.oassist.core.model.AssistMode.SHARE) }.getOrNull()
@@ -321,7 +577,7 @@ private fun ShareFlow(payload: SharePayload) {
                 // Отправка недоступна: распознанное не теряется — уходит в поле.
                 vm.question = TextFieldValue(text)
             } else {
-                val request = buildShareAsk(payload, text.trim(), templates)
+                val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files)
                 val net = ru.outsideproarts.oassist.core.net.NetworkHandle.get()
                 if (net != null && !net.isOnline.value) vm.deferAsk(request) else vm.ask(request)
                 vm.question = TextFieldValue("")
@@ -330,8 +586,14 @@ private fun ShareFlow(payload: SharePayload) {
         onSendAudio = { audio ->
             // Голосовой ход без текста — как в Chat; пре-чек сети общий.
             if (!payload.unsupported) {
-                val request = buildShareAsk(payload, "", templates)
-                    .copy(userMsg = "", modelInput = ModelUserInput(""), audio = audio)
+                val base = buildShareAsk(payload, "", templates, vm.images, vm.files)
+                val request = base.copy(
+                    userMsg = "",
+                    // Пустой текст вопроса, но контекст описания сохраняется:
+                    // ход должен пережить перезапуск с исходным описанием.
+                    modelInput = base.modelInput.copy(requestText = ""),
+                    audio = audio,
+                )
                 val net = ru.outsideproarts.oassist.core.net.NetworkHandle.get()
                 if (net != null && !net.isOnline.value) vm.deferAsk(request) else vm.ask(request)
             }
@@ -352,7 +614,14 @@ private fun ShareFlow(payload: SharePayload) {
 
     LaunchedEffect(Unit) {
         val resolver = context.applicationContext.contentResolver
-        if (!payload.unsupported) vm.loadPayload { loadShareImages(resolver, payload.imageUris, requireAll = true) }
+        if (!payload.unsupported) {
+            vm.loadPayload {
+                ShareAttachments(
+                    images = loadShareImages(resolver, payload.imageUris, requireAll = true),
+                    files = loadShareFiles(resolver, payload.otherUris),
+                )
+            }
+        }
     }
 
     // Тосты VM: строка резолвится в момент события в хелпере вне @Composable
@@ -374,6 +643,8 @@ private fun ShareFlow(payload: SharePayload) {
         ShareChatList(
             payload = payload,
             payloadLoadFailed = vm.payloadLoadFailed,
+            files = vm.files,
+            fileProtocol = fileProtocol,
             chats = chats,
             sortOrder = sortOrder,
             onSortOrderChange = { order ->
@@ -403,6 +674,8 @@ private fun ShareFlow(payload: SharePayload) {
         ShareConversation(
             payload = payload,
             payloadLoadFailed = vm.payloadLoadFailed,
+            files = vm.files,
+            fileProtocol = fileProtocol,
             chatTitle = vm.chatTitle,
             isSaved = vm.chatId != null,
             turns = vm.turns,
@@ -411,7 +684,7 @@ private fun ShareFlow(payload: SharePayload) {
             onRollbackToTurn = vm::rollbackToTurn,
             onRegenerateTurn = { turnId ->
                 vm.turns.firstOrNull { it.id == turnId }?.turn?.let { turn ->
-                    vm.regenerateTurn(turnId, shareAskOf(payload, templates, turn))
+                    vm.regenerateTurn(turnId, shareAskOf(payload, templates, vm.files, turn))
                 }
             },
             onRegenerateActive = vm::regenerateActive,
@@ -430,7 +703,7 @@ private fun ShareFlow(payload: SharePayload) {
             onSend = { text ->
                 if (text.isNotBlank() && vm.canSend && !payload.unsupported) {
                     val net = ru.outsideproarts.oassist.core.net.NetworkHandle.get()
-                    val request = buildShareAsk(payload, text.trim(), templates)
+                    val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files)
                     if (net != null && !net.isOnline.value) {
                         // Сеть пропала: запрос встанет в очередь на повтор
                         // и сразу покажется в ленте ожидания (как в Chat).
@@ -501,6 +774,8 @@ private fun ShareFlow(payload: SharePayload) {
 private fun ShareChatList(
     payload: SharePayload,
     payloadLoadFailed: Boolean,
+    files: List<SharedFile>,
+    fileProtocol: ModelProtocol?,
     chats: List<ChatSummary>,
     sortOrder: ChatSortOrder,
     onSortOrderChange: (ChatSortOrder) -> Unit,
@@ -534,7 +809,13 @@ private fun ShareChatList(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth().oassistHeading(),
                 )
-                ShareReceivedPanel(payload = payload, compact = true, payloadLoadFailed = payloadLoadFailed)
+                ShareReceivedPanel(
+                    payload = payload,
+                    compact = true,
+                    payloadLoadFailed = payloadLoadFailed,
+                    files = files,
+                    fileProtocol = fileProtocol,
+                )
             }
         },
         trailingContent = {
@@ -557,6 +838,8 @@ private const val ShareDraftScrollKey = "draft:share"
 private fun ShareConversation(
     payload: SharePayload,
     payloadLoadFailed: Boolean,
+    files: List<SharedFile>,
+    fileProtocol: ModelProtocol?,
     chatTitle: String,
     isSaved: Boolean,
     turns: List<ru.outsideproarts.oassist.core.model.StoredTurnEntry>,
@@ -605,6 +888,7 @@ private fun ShareConversation(
     val speakLabel = stringResource(R.string.share_speak_answer)
     val saveLabel = stringResource(R.string.share_save_chat)
     val deleteLabel = stringResource(R.string.share_delete_chat)
+    val copier = rememberAnswerCopier()
 
     val listState = rememberLazyListState()
     /** Меню «Ещё» в шапке: сохранить/удалить чат, настройки режима. */
@@ -727,6 +1011,8 @@ private fun ShareConversation(
                         answer = turn.answer,
                         work = turn.work,
                         usage = turn.usage,
+                        // «Копировать» — только ответы агента с непустым текстом.
+                        onCopy = if (turn.answer.isNotBlank()) ({ copier(turn.answer) }) else null,
                         onSpeak = speakTurn,
                         speakLabel = speakLabel,
                         onDelete = onDelete,
@@ -764,6 +1050,7 @@ private fun ShareConversation(
                                 work = workEvents,
                                 usage = usage,
                                 isStreaming = isStreaming,
+                                onCopy = if (response.isNotBlank()) ({ copier(response) }) else null,
                                 onSpeak = speakTurn,
                                 speakLabel = speakLabel,
                             )
@@ -771,7 +1058,13 @@ private fun ShareConversation(
                     }
                 }
                 item {
-                    ShareReceivedPanel(payload = payload, compact = true, payloadLoadFailed = payloadLoadFailed)
+                    ShareReceivedPanel(
+                        payload = payload,
+                        compact = true,
+                        payloadLoadFailed = payloadLoadFailed,
+                        files = files,
+                        fileProtocol = fileProtocol,
+                    )
                 }
             }
             ChatScrollToEndButton(
@@ -895,11 +1188,36 @@ private fun ShareConversation(
     }
 }
 
-/** Что получено: текст, количество изображений и миниатюры (компактно). */
+/**
+ * Строка предупреждения о недоставке содержимого файла до отправки; null —
+ * содержимое уйдёт. Текстовые файлы уходят в контекст на любом протоколе;
+ * байтами — только при поддержке MIME проводом. Протокол неизвестен —
+ * недоставку не утверждаем.
+ */
+@androidx.annotation.StringRes
+internal fun fileDeliveryWarning(file: SharedFile?, protocol: ModelProtocol?): Int? = when {
+    file == null -> null
+    file.unavailable == SharedFileUnavailable.TOO_LARGE -> R.string.share_file_skip_too_large
+    file.unavailable == SharedFileUnavailable.TOTAL_LIMIT -> R.string.share_file_skip_total_limit
+    file.unavailable == SharedFileUnavailable.TOO_MANY -> R.string.share_file_skip_too_many
+    file.unavailable == SharedFileUnavailable.UNREADABLE -> R.string.share_file_skip_unreadable
+    file.part != null && protocol != null && !protocol.supportsFileMime(file.mimeType) ->
+        R.string.share_file_skip_unsupported_model
+    else -> null
+}
+
+/** Что получено: текст, изображения, файлы (компактно). */
 @Composable
-private fun ShareReceivedPanel(payload: SharePayload, compact: Boolean, payloadLoadFailed: Boolean) {
+private fun ShareReceivedPanel(
+    payload: SharePayload,
+    compact: Boolean,
+    payloadLoadFailed: Boolean,
+    files: List<SharedFile> = emptyList(),
+    fileProtocol: ModelProtocol? = null,
+) {
     val receivedLabel = stringResource(R.string.share_received_label)
     val imagesCount = stringResource(R.string.share_images_count, payload.imageUris.size)
+    val filesCount = stringResource(R.string.share_files_count, payload.otherUris.size)
     val imageDesc = stringResource(R.string.share_image_attached)
     val textToShow = payload.text?.trim().orEmpty()
 
@@ -926,6 +1244,34 @@ private fun ShareReceivedPanel(payload: SharePayload, compact: Boolean, payloadL
                 }
                 thumbBase64?.let { base64 ->
                     OAssistImageThumbnail(base64 = base64, contentDescription = imageDesc)
+                }
+            }
+        }
+        if (payload.otherUris.isNotEmpty()) {
+            Text(
+                text = filesCount,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val context = LocalContext.current
+            payload.otherUris.forEachIndexed { index, uri ->
+                var name by remember(uri) { mutableStateOf<String?>(null) }
+                LaunchedEffect(uri) { name = displayName(context.contentResolver, uri) }
+                val file = files.getOrNull(index)
+                Text(
+                    text = file?.name ?: name ?: uri.toString(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // До отправки — честно о недоставке: недоступное содержимое
+                // (лимит, сбой чтения) либо формат вне возможностей модели.
+                val warning = fileDeliveryWarning(file, fileProtocol)
+                if (warning != null) {
+                    Text(
+                        text = stringResource(warning),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         }

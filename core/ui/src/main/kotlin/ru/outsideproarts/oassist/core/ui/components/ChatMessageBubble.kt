@@ -25,6 +25,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -46,17 +48,36 @@ private const val MAX_THOUGHT_CHARS = 4000
 private const val MAX_TOOL_OUTPUT_CHARS = 500
 
 /**
+ * Копирование текста ответа в буфер обмена. Подтверждение тостом обязательно:
+ * TalkBack читает тост, и действие для скринридера не остаётся немым.
+ */
+@Composable
+fun rememberAnswerCopier(): (String) -> Unit {
+    val clipboard = LocalClipboard.current
+    val context = LocalContext.current
+    val done = stringResource(R.string.msg_copy_done)
+    return remember(clipboard, context, done) {
+        { text ->
+            clipboard.nativeClipboard.setPrimaryClip(android.content.ClipData.newPlainText("OAssist", text))
+            android.widget.Toast.makeText(context, done, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+/**
  * Пузырь реплики (чат, шаринг, история диалога): роль, сворачиваемое полотно
  * «Ход работы» в стиле DeepSeek (мыслевые блоки и вызовы строго в хронологии,
  * статистика — последней строкой) и текст. Голосовой ход — плейсхолдер с
  * длительностью, байты не показываются. Видимый текст не live region —
  * озвучка идёт каналом речи, повтор действием «Озвучить ответ».
  *
- * Действия с сообщением (озвучить, удалить, откатиться, повторить генерацию) —
- * меню по удержанию текста сообщения; те же пункты продублированы
- * CustomAccessibilityAction. Удаление и откат требуют подтверждения диалогом,
- * повтор — только когда будут удалены последующие сообщения. Null у действия —
- * оно недоступно (идущий ход, реплика без записанного хода).
+ * Действия с сообщением (копировать ответ, озвучить, удалить, откатиться,
+ * повторить генерацию) — меню по удержанию текста сообщения; те же пункты
+ * продублированы CustomAccessibilityAction. Удаление и откат требуют
+ * подтверждения диалогом, повтор — только когда будут удалены последующие
+ * сообщения. Null у действия — оно недоступно (идущий ход, реплика без
+ * записанного хода). «Копировать» — только на ответах агента: текст ответа
+ * копируется через [rememberAnswerCopier].
  */
 @Composable
 fun ChatMessageBubble(
@@ -67,6 +88,8 @@ fun ChatMessageBubble(
     usage: ProviderUsage? = null,
     /** Ход ещё идёт: полотно развёрнуто, по Finish свернётся. */
     isStreaming: Boolean = false,
+    /** Скопировать текст ответа (только ответы агента). */
+    onCopy: (() -> Unit)? = null,
     onSpeak: (() -> Unit)? = null,
     speakLabel: String,
     /** Удалить сообщение (ход целиком) — вызывается после подтверждения. */
@@ -93,15 +116,17 @@ fun ChatMessageBubble(
     val deleteLabel = stringResource(R.string.msg_action_delete)
     val rollbackLabel = stringResource(R.string.msg_action_rollback)
     val regenerateLabel = stringResource(R.string.msg_action_regenerate)
+    val copyLabel = stringResource(R.string.msg_action_copy)
     val menuLabel = stringResource(R.string.msg_actions_menu)
 
     var menuExpanded by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRollback by remember { mutableStateOf(false) }
     var confirmRegenerate by remember { mutableStateOf(false) }
-    val hasActions = onSpeak != null || onDelete != null || onRollback != null || onRegenerate != null
+    val hasActions = onCopy != null || onSpeak != null || onDelete != null || onRollback != null || onRegenerate != null
 
     val bodyActions = buildList {
+        onCopy?.let { copy -> add(CustomAccessibilityAction(copyLabel) { copy(); true }) }
         onSpeak?.let { speak -> add(CustomAccessibilityAction(speakLabel) { speak(); true }) }
         onDelete?.let { delete -> add(CustomAccessibilityAction(deleteLabel) { confirmDelete = true; true }) }
         onRollback?.let { rollback -> add(CustomAccessibilityAction(rollbackLabel) { confirmRollback = true; true }) }
@@ -148,6 +173,15 @@ fun ChatMessageBubble(
         )
         if (hasActions) {
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                if (onCopy != null) {
+                    DropdownMenuItem(
+                        text = { Text(copyLabel) },
+                        onClick = {
+                            menuExpanded = false
+                            onCopy.invoke()
+                        },
+                    )
+                }
                 if (onSpeak != null) {
                     DropdownMenuItem(
                         text = { Text(speakLabel) },

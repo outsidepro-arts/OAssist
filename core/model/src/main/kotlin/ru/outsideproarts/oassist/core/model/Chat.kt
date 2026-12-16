@@ -15,6 +15,13 @@ data class ChatMessage(
     val audio: AudioPart? = null,
     /** Образы к сообщению (только USER/TOOL): скриншоты, вложения Share. Сжатый JPEG, см. ImageCodec. */
     val images: List<ImagePart> = emptyList(),
+    /**
+     * Файлы к user-сообщению (Share-вложения: документы, видео, аудиофайлы).
+     * Байты уходят модели по возможностям протокола (Gemini inlineData,
+     * OpenAI file/input_audio, Anthropic document); неподдерживаемое
+     * протоколом получает заметку в тексте (см. core/provider).
+     */
+    val files: List<FilePart> = emptyList(),
     /** Для [ChatRole.ASSISTANT]: мысли модели хода (replay thinking-блоков Anthropic / reasoning-item'ов Responses). */
     val reasoning: ReasoningBlock? = null,
     /** Typed attachment for untrusted user/context data. It never carries a chat role. */
@@ -107,6 +114,18 @@ data class ImagePart(
     val mimeType: String = "image/jpeg",
     val width: Int = 0,
     val height: Int = 0,
+)
+
+/**
+ * Файл в user-сообщении (Share-вложения): байты в base64 + MIME + имя файла.
+ * Строкой, не ByteArray — цел equals истории и тестов (как у [ImagePart]).
+ * Размер файла капается вызывающим слоем (лимиты запросов провайдеров).
+ */
+@Serializable
+data class FilePart(
+    val name: String,
+    val mimeType: String,
+    val dataBase64: String,
 )
 
 /** Ссылка на вызов инструмента в истории (пара к tool-результатам). */

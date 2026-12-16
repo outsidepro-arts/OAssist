@@ -201,7 +201,7 @@ class TerminalTranscriptPersistenceTest(private val mode: AssistMode, private va
         fun share(id: String): ShareSessionViewModel = ShareSessionViewModel().also { vm ->
             shareOwners += vm
             compose.runOnIdle {
-                vm.loadPayload { emptyList() }
+                vm.loadPayload { ru.outsideproarts.oassist.feature.share.ShareAttachments() }
                 vm.openChat(ChatSummary(id, "Terminal", ChatKind.REGULAR, AssistMode.SHARE, 0, 0))
             }
             compose.waitUntil(10_000) { vm.canSend }

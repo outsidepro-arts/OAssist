@@ -30,6 +30,12 @@ interface AgentFactory {
     suspend fun modelInfo(mode: AssistMode): ru.outsideproarts.oassist.core.model.ModelInfo? = null
 
     /**
+     * Решённый проводной протокол модели режима — для предупреждений UI
+     * о недоставке вложений. null — модель/протокол неизвестны.
+     */
+    suspend fun protocolFor(mode: AssistMode): ru.outsideproarts.oassist.core.model.ModelProtocol? = null
+
+    /**
      * Дефолтный промпт режима (assets/prompts) — предзаполнение и «Восстановить
      * по умолчанию» в экране «Настройки режима». Дефолт — пустой (фейки в тестах).
      */

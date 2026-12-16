@@ -24,7 +24,9 @@ import org.junit.runner.RunWith
 import ru.outsideproarts.oassist.core.model.ModelUserInput
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class SharePayloadContentProviderTest {
@@ -36,7 +38,7 @@ class SharePayloadContentProviderTest {
         }
     }
 
-    @Test fun classifiesEachStreamAndRejectsPdfAndUnknown() {
+    @Test fun classifiesEachStreamAndOnlyImageOverflowIsUnsupported() {
         val image = Uri.parse("content://share-test/image")
         val pdf = Uri.parse("content://share-test/pdf")
         val unknown = Uri.parse("content://share-test/unknown")
@@ -47,13 +49,14 @@ class SharePayloadContentProviderTest {
         }
         assertEquals(listOf(image), payload.imageUris)
         assertEquals(listOf(pdf, unknown), payload.otherUris)
-        assertTrue(payload.unsupported)
+        // Файлы любых типов принимаются: не-изображения отправку не блокируют.
+        assertFalse(payload.unsupported)
         val overflow = Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/png")
             .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(List(5) { image }))
         assertTrue(SharePayload.from(overflow) { "image/png" }.unsupported)
         val spoofedPdf = Intent(Intent.ACTION_SEND).setType("image/png")
             .putExtra(Intent.EXTRA_STREAM, pdf)
-        assertTrue(SharePayload.from(spoofedPdf) { "application/pdf" }.unsupported)
+        assertFalse(SharePayload.from(spoofedPdf) { "application/pdf" }.unsupported)
         assertEquals(listOf(pdf), SharePayload.from(spoofedPdf) { null }.imageUris)
     }
 
@@ -75,7 +78,7 @@ class SharePayloadContentProviderTest {
             withContext(Dispatchers.Main) {
                 vm.newChat()
                 vm.loadPayload {
-                    loadShareImages(resolver, listOf(uri)).also { finished.complete(Unit) }
+                    ShareAttachments(images = loadShareImages(resolver, listOf(uri))).also { finished.complete(Unit) }
                 }
             }
             withTimeout(10_000) { provider.opened.await() }
@@ -110,7 +113,9 @@ class SharePayloadContentProviderTest {
         try {
             withContext(Dispatchers.Main) {
                 vm.loadPayload {
-                    loadShareImages(ContentResolver.wrap(provider), listOf(Uri.parse("content://share-test/image")), requireAll = true)
+                    ShareAttachments(
+                        images = loadShareImages(ContentResolver.wrap(provider), listOf(Uri.parse("content://share-test/image")), requireAll = true),
+                    )
                 }
             }
             withTimeout(10_000) { provider.opened.await() }
@@ -140,7 +145,9 @@ class SharePayloadContentProviderTest {
             withContext(Dispatchers.Main) {
                 vm.loadPayload {
                     try {
-                        loadShareImages(resolver, listOf(Uri.parse("content://share-test/image")))
+                        ShareAttachments(
+                            images = loadShareImages(resolver, listOf(Uri.parse("content://share-test/image"))),
+                        )
                     } finally {
                         readFinished.complete(Unit)
                     }
@@ -163,6 +170,78 @@ class SharePayloadContentProviderTest {
             provider.pipe.forEach { runCatching { it.close() } }
             withContext(Dispatchers.Main) { owner.clear() }
         }
+    }
+
+    /**
+     * Сбой чтения одного файла посреди потока не роняет всю отправку: файл
+     * остаётся метаданными, остальные читаются как обычно. Заметка модели
+     * о пропущенном файле собирается из таких метаданных в buildShareAsk.
+     */
+    @Test fun unreadableFileFallsBackToMetadataAndKeepsOtherFiles() = runBlocking {
+        val provider = FailingStreamProvider()
+        try {
+            val resolver = ContentResolver.wrap(provider)
+            val files = loadShareFiles(
+                resolver,
+                listOf(Uri.parse("content://share-test/broken"), Uri.parse("content://share-test/ok")),
+            )
+            assertEquals(2, files.size)
+            assertNull(files[0].text)
+            assertNull(files[0].part)
+            assertEquals(SharedFileUnavailable.UNREADABLE, files[0].unavailable)
+            assertEquals("application/pdf", files[0].mimeType)
+            assertEquals("application/pdf", files[1].mimeType)
+            assertEquals("JVBERg==", files[1].part?.dataBase64)
+            assertNull(files[1].unavailable)
+        } finally {
+            provider.close()
+        }
+    }
+
+    /** Один URI отдаёт поток, падающий посреди чтения, второй — целый файл. */
+    private class FailingStreamProvider : ContentProvider() {
+        private val good = File.createTempFile("share-ok", ".pdf").apply { writeBytes("%PDF".toByteArray()) }
+        private val broken = File.createTempFile("share-broken", ".bin").apply { writeBytes("BROKEN-STREAM".toByteArray()) }
+
+        fun close() {
+            good.delete()
+            broken.delete()
+        }
+
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = when (uri.lastPathSegment) {
+            "broken" -> ParcelFileDescriptor.open(broken, ParcelFileDescriptor.MODE_READ_ONLY)
+            else -> ParcelFileDescriptor.open(good, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+
+        override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor =
+            object : AssetFileDescriptor(openFile(uri, mode), 0, UNKNOWN_LENGTH) {
+                override fun createInputStream(): FileInputStream =
+                    object : AutoCloseInputStream(this) {
+                        private var reads = 0
+
+                        // Первая порция байтов доходит до читателя, следующая
+                        // ошибка трактуется как сбой потока, а не EOF (только
+                        // для «сломанного» URI — целый файл читается как обычно).
+                        private val failsMidStream = uri.lastPathSegment == "broken"
+
+                        override fun read(buffer: ByteArray): Int {
+                            if (failsMidStream && reads++ > 0) throw IOException("broken stream")
+                            return super.read(buffer)
+                        }
+
+                        override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
+                            if (failsMidStream && reads++ > 0) throw IOException("broken stream")
+                            return super.read(buffer, offset, count)
+                        }
+                    }
+            }
+
+        override fun onCreate() = true
+        override fun getType(uri: Uri) = "application/pdf"
+        override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
     }
 
     private class DelayedProvider : ContentProvider() {

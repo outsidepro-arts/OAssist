@@ -1,6 +1,7 @@
 package ru.outsideproarts.oassist.core.data.chat
 
 import ru.outsideproarts.oassist.core.model.AudioPart
+import ru.outsideproarts.oassist.core.model.FilePart
 import ru.outsideproarts.oassist.core.model.ImagePart
 import java.io.File
 import java.io.IOException
@@ -13,6 +14,8 @@ data class MediaRef(
     val width: Int = 0,
     val height: Int = 0,
     val durationSec: Int = 0,
+    /** Исходное имя файла вложения ([FilePart.name]); для аудио/картинок пусто. */
+    val name: String = "",
 )
 
 /**
@@ -51,6 +54,21 @@ class ChatMediaStore(private val root: File) {
             mimeType = ref.mimeType,
             width = ref.width,
             height = ref.height,
+        )
+    }
+
+    fun writeFile(chatId: String, turnId: String, name: String, part: FilePart): MediaRef? {
+        val data = decodeBase64(part.dataBase64) ?: return null
+        val path = write(chatId, "${turnId}_$name${extFor(part.mimeType)}", data)
+        return MediaRef(path, part.mimeType, name = part.name)
+    }
+
+    fun readFile(ref: MediaRef): FilePart? {
+        val data = readBytes(ref.path) ?: return null
+        return FilePart(
+            name = ref.name,
+            mimeType = ref.mimeType,
+            dataBase64 = Base64.getEncoder().encodeToString(data),
         )
     }
 
@@ -103,6 +121,10 @@ class ChatMediaStore(private val root: File) {
         "audio/wav", "audio/x-wav" -> ".wav"
         "audio/mpeg" -> ".mp3"
         "audio/ogg" -> ".ogg"
+        "application/pdf" -> ".pdf"
+        "video/mp4" -> ".mp4"
+        "video/webm" -> ".webm"
+        "video/3gpp" -> ".3gp"
         else -> ".bin"
     }
 }

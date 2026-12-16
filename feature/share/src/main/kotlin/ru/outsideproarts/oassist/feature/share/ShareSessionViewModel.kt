@@ -77,6 +77,13 @@ data class ShareAskRequest(
     val contentDesc: String,
     /** Голосовое приложение (hold-to-talk RAW): ход без текста, только аудио. */
     val audio: ru.outsideproarts.oassist.core.model.AudioPart? = null,
+    /**
+     * Вложения запроса. Берутся из запроса, а не из текущего share-интента:
+     * повтор генерации старого хода обязан пересылать вложения этого хода,
+     * иначе чужие файлы затирают сохранённые (см. [StoredTurn.userFiles]).
+     */
+    val images: List<ru.outsideproarts.oassist.core.model.ImagePart> = emptyList(),
+    val files: List<ru.outsideproarts.oassist.core.model.FilePart> = emptyList(),
 )
 
 /** Область стирания ходов: один ход, всё после хода, ход вместе со всеми последующими. */
@@ -116,6 +123,9 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
     var autoSave by mutableStateOf(true)
     var images by mutableStateOf<List<ImagePart>>(emptyList())
         private set
+    /** Файлы-вложения сессии: текстом в контекст, бинарники байтами (см. [SharedFile]). */
+    var files by mutableStateOf<List<SharedFile>>(emptyList())
+        private set
     var payloadReady by mutableStateOf(false)
         private set
     var payloadLoadFailed by mutableStateOf(false)
@@ -140,12 +150,15 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
     private var savedTurnCount = 0
 
     /** Owned by the VM so Activity recreation cannot restart or truncate the payload load. */
-    fun loadPayload(load: suspend () -> List<ImagePart>) {
+    fun loadPayload(load: suspend () -> ShareAttachments) {
         if (isClosing || payloadJob?.isActive == true || payloadReady) return
         payloadLoadFailed = false
         payloadJob = scope.launch {
             try {
-                images = load().toList()
+                val attachments = load()
+                // Копии: вызывающий может переиспользовать свои коллекции.
+                images = attachments.images.toList()
+                files = attachments.files.toList()
                 payloadReady = true
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -530,7 +543,11 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
 
     private fun startAsk(request: ShareAskRequest, announceSound: Boolean) {
         val query = request.query
-        val sentImages = images.toList()
+        // Вложения принадлежат запросу (а не текущему share-интенту): повтор
+        // генерации пересылает вложения своего хода. Байтами уходят только
+        // влезшие в лимиты файлы; остальное освещено метаданными в контексте.
+        val sentImages = request.images.toList()
+        val sentFiles = request.files.toList()
         pendingRetry = null
         lastAskRequest = request
         isStreaming = true
@@ -569,6 +586,7 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
                     userAudio = request.audio,
                     modelUserInput = modelInput,
                     userImages = sentImages,
+                    userFiles = sentFiles,
                     work = timeline.work,
                     answer = timeline.answerText,
                     usage = timeline.usage,
@@ -637,6 +655,7 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
                             userMessage = userMsg,
                             audio = request.audio,
                             images = sentImages.ifEmpty { null },
+                            files = sentFiles.ifEmpty { null },
                             onTurnMessages = { turn -> turnTranscript = turn },
                             onPinChange = { change -> applyPinChange(change, turnPins) },
                         ),

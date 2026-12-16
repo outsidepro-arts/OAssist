@@ -28,6 +28,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import ru.outsideproarts.oassist.core.model.ModelCapability
 import ru.outsideproarts.oassist.core.model.ModelInfo
+import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.model.ProviderUsage
 import ru.outsideproarts.oassist.core.model.mergeUsage
 import ru.outsideproarts.oassist.core.provider.ChatChunk
@@ -36,13 +37,17 @@ import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.provider.EndpointConfig
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import ru.outsideproarts.oassist.core.provider.ModelClient
+import ru.outsideproarts.oassist.core.provider.OPENAI_AUDIO_FILE_FORMATS
 import ru.outsideproarts.oassist.core.provider.ProviderError
 import ru.outsideproarts.oassist.core.provider.ProviderJson
 import ru.outsideproarts.oassist.core.provider.RateLimitHeaders
+import ru.outsideproarts.oassist.core.provider.dataUri
 import ru.outsideproarts.oassist.core.provider.detectStreamErrorMessage
 import ru.outsideproarts.oassist.core.provider.dialogKey
 import ru.outsideproarts.oassist.core.provider.fetchModelCatalog
+import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
 import ru.outsideproarts.oassist.core.provider.isProtocolUnsupportedMessage
+import ru.outsideproarts.oassist.core.provider.supportsFileMime
 import ru.outsideproarts.oassist.core.provider.withRateLimits
 
 /**
@@ -354,31 +359,58 @@ class OpenAiResponsesClient internal constructor(
             return instructions to items
         }
 
-        private fun userMessageItem(message: ChatMessage): JsonElement = buildJsonObject {
-            put("role", "user")
-            put("content", buildJsonArray {
-                if (message.content.isNotEmpty()) {
-                    add(buildJsonObject {
-                        put("type", "input_text")
-                        put("text", message.content)
-                    })
-                }
-                message.audio?.let { audio ->
-                    add(buildJsonObject {
-                        put("type", "input_audio")
-                        put("input_audio", buildJsonObject {
-                            put("data", audio.wavBase64)
-                            put("format", "wav")
+        /**
+         * User-сообщение: текст, `input_audio`, `input_image`, файлы (wav/mp3 —
+         * `input_audio`, PDF — `input_file`). Формат вне возможностей провода
+         * байтами не уходит — модель получает заметку в тексте.
+         */
+        private fun userMessageItem(message: ChatMessage): JsonElement {
+            val (wireFiles, droppedFiles) = message.files.partition {
+                ModelProtocol.OPENAI_RESPONSES.supportsFileMime(it.mimeType)
+            }
+            return buildJsonObject {
+                put("role", "user")
+                put("content", buildJsonArray {
+                    val textBody = message.content + filesUnsupportedNote(droppedFiles)
+                    if (textBody.isNotEmpty()) {
+                        add(buildJsonObject {
+                            put("type", "input_text")
+                            put("text", textBody)
                         })
-                    })
-                }
-                message.images.forEach { img ->
-                    add(buildJsonObject {
-                        put("type", "input_image")
-                        put("image_url", ImageCodec.dataUri(img))
-                    })
-                }
-            })
+                    }
+                    message.audio?.let { audio ->
+                        add(buildJsonObject {
+                            put("type", "input_audio")
+                            put("input_audio", buildJsonObject {
+                                put("data", audio.wavBase64)
+                                put("format", "wav")
+                            })
+                        })
+                    }
+                    message.images.forEach { img ->
+                        add(buildJsonObject {
+                            put("type", "input_image")
+                            put("image_url", ImageCodec.dataUri(img))
+                        })
+                    }
+                    wireFiles.forEach { file ->
+                        add(buildJsonObject {
+                            val audioFormat = OPENAI_AUDIO_FILE_FORMATS[file.mimeType]
+                            if (audioFormat != null) {
+                                put("type", "input_audio")
+                                put("input_audio", buildJsonObject {
+                                    put("data", file.dataBase64)
+                                    put("format", audioFormat)
+                                })
+                            } else {
+                                put("type", "input_file")
+                                put("filename", file.name)
+                                put("file_data", file.dataUri())
+                            }
+                        })
+                    }
+                })
+            }
         }
 
         /**

@@ -6,6 +6,7 @@ import org.junit.Test
 import ru.outsideproarts.oassist.core.model.AudioPart
 import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ChatRole
+import ru.outsideproarts.oassist.core.model.FilePart
 import ru.outsideproarts.oassist.core.model.MessagePin
 
 class HistoryBudgetTest {
@@ -61,5 +62,41 @@ class HistoryBudgetTest {
         assertEquals("QUJDRA==", trimmed[0].audio?.wavBase64)
         assertEquals(MessagePin("референс"), trimmed[0].pin)
         assertEquals("QUJDRA==", trimmed[2].audio?.wavBase64)
+    }
+
+    private fun withFiles(text: String) = ChatMessage(
+        ChatRole.USER,
+        text,
+        files = listOf(FilePart("doc.pdf", "application/pdf", "JVBERi0=")),
+    )
+
+    @Test
+    fun keepsOnlyLastFiles_withNoteOnStripped() {
+        val messages = listOf(
+            withFiles("первый"),
+            ChatMessage(ChatRole.ASSISTANT, "ок"),
+            withFiles("второй"),
+        )
+
+        val trimmed = trimHistoryFiles(messages)
+
+        assertEquals(emptyList<FilePart>(), trimmed[0].files)
+        assertEquals("первый\n$FILE_REMOVED_NOTE", trimmed[0].content)
+        assertEquals(1, trimmed[2].files.size)
+    }
+
+    @Test
+    fun pinnedFiles_keepsFilesEvenWhenNotLast() {
+        val pinned = withFiles("закреплённое").copy(pin = MessagePin("референс"))
+        val trimmed = trimHistoryFiles(listOf(pinned, ChatMessage(ChatRole.ASSISTANT, "ок"), withFiles("финал")))
+
+        assertEquals(1, trimmed[0].files.size)
+        assertEquals(1, trimmed[2].files.size)
+    }
+
+    @Test
+    fun withoutFiles_untouched() {
+        val messages = listOf(ChatMessage(ChatRole.USER, "а"), ChatMessage(ChatRole.ASSISTANT, "б"))
+        assertEquals(messages, trimHistoryFiles(messages))
     }
 }

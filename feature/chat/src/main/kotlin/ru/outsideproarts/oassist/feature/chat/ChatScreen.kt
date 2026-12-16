@@ -90,6 +90,7 @@ import ru.outsideproarts.oassist.core.ui.components.ApprovalDialog
 import ru.outsideproarts.oassist.core.ui.components.ChatDeleteDialog
 import ru.outsideproarts.oassist.core.ui.components.ChatInputButton
 import ru.outsideproarts.oassist.core.ui.components.ChatMessageBubble
+import ru.outsideproarts.oassist.core.ui.components.rememberAnswerCopier
 import ru.outsideproarts.oassist.core.ui.components.ChatPickerList
 import ru.outsideproarts.oassist.core.ui.components.ChatScrollMemory
 import ru.outsideproarts.oassist.core.ui.components.ChatScrollToEndButton
@@ -1207,6 +1208,7 @@ fun ChatScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
+                val copier = rememberAnswerCopier()
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -1233,6 +1235,12 @@ fun ChatScreen(
                                 if (!isStreaming && !viewModel.isLoadingHistory) item.turnId else null
                             MessageBubble(
                                 item = item,
+                                // «Копировать» — только ответы агента с непустым текстом.
+                                onCopy = if (item.role == ChatRole.ASSISTANT && item.answer.isNotBlank()) {
+                                    { copier(item.answer) }
+                                } else {
+                                    null
+                                },
                                 onSpeak = if (canSpeak) {
                                     {
                                         speakText?.invoke(item.answer)
@@ -1431,12 +1439,14 @@ fun ChatScreen(
 
 /**
  * Реплика ленты: общий пузырь [ChatMessageBubble] (полотно «Ход работы»,
- * голосовой плейсхолдер, действие «Озвучить ответ», действия «Удалить
- * сообщение»/«Откатиться к этому сообщению»/«Повторить» с подтверждением).
+ * голосовой плейсхолдер, действие «Копировать» на ответах агента, действие
+ * «Озвучить ответ», действия «Удалить сообщение»/«Откатиться к этому
+ * сообщению»/«Повторить» с подтверждением).
  */
 @Composable
 private fun MessageBubble(
     item: ChatItem,
+    onCopy: (() -> Unit)? = null,
     onSpeak: (() -> Unit)?,
     speakLabel: String,
     onDelete: (() -> Unit)? = null,
@@ -1450,6 +1460,7 @@ private fun MessageBubble(
         audio = item.audio,
         work = item.work,
         usage = item.usage,
+        onCopy = onCopy,
         onSpeak = onSpeak,
         speakLabel = speakLabel,
         isStreaming = item.isStreaming,

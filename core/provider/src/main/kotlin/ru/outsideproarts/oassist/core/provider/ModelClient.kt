@@ -122,6 +122,15 @@ interface ModelClient {
      */
     suspend fun probeCapabilities(modelId: String): Set<ModelCapability> = emptySet()
 
+    /**
+     * Проводной протокол модели, которым пойдёт первый запрос (override →
+     * каталог → эвристика). Нужен UI для предупреждений о недоставке вложений;
+     * строить запросы по нему не следует — запрос сам выбирает протокол и при
+     * сигнале «не тот протокол» может уйти другим (с иной матрицей вложений).
+     * null — клиент без роутинга протокола.
+     */
+    suspend fun resolvedProtocol(modelId: String): ModelProtocol? = null
+
     /** Стрим ответа на запрос чата.
      *  [reasoningEnabled] — у модели включён флаг «Мышление» (REASONING capability):
      *  Anthropic шлёт `thinking` в запросе, Responses — `reasoning.summary`;

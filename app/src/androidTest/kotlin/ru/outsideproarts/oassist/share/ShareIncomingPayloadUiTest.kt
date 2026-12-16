@@ -43,7 +43,7 @@ class ShareIncomingPayloadUiTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    @Test fun rejectedAndSupportedAttachmentsReachRealScreenAndRequest() {
+    @Test fun allFileTypesAccepted_onlyOverflowAndUnreadableAttachmentsRejected() {
         val oldFactory = AgentFactory.get()
         val oldRepository = checkNotNull(ChatHandle.get())
         val oldNetwork = checkNotNull(NetworkHandle.get())
@@ -65,6 +65,7 @@ class ShareIncomingPayloadUiTest {
             override suspend fun modeConfig(mode: AssistMode) = ModeConfig(mode, modelId = "test", soundEnabled = false, autoSaveChats = false)
             override suspend fun providerForMode(mode: AssistMode) = profile
             override suspend fun modelClientFor(profile: ProviderProfile): ModelClient = error("Title generation disabled in fixture")
+            override suspend fun protocolFor(mode: AssistMode) = ModelProtocol.ANTHROPIC_MESSAGES
             override suspend fun agentFor(profile: ProviderProfile, mode: AssistMode) = AgentLoop(client, ToolRegistry(emptyList(), diagnostics = Diagnostics), approvalPolicy = InMemoryApprovalPolicy(), sessionScope = mode.name, diagnostics = Diagnostics)
             override suspend fun systemPromptFor(mode: AssistMode, screenContext: String?, sharedContent: String?) = RuntimePrompt("system")
             override fun usageTotals() = MutableStateFlow(UsageTotalsState())
@@ -94,49 +95,37 @@ class ShareIncomingPayloadUiTest {
             val pdf = item("fixture.pdf", "application/pdf", "%PDF".toByteArray())
             val unknown = item("fixture.bin", "application/octet-stream", byteArrayOf(1, 2))
             val bad = item("broken.png", "image/png", byteArrayOf(1, 2))
-            val cases = listOf(listOf(pdf), listOf(unknown), listOf(image, pdf), List(5) { image }, listOf(bad))
             fun launch(streams: List<Uri>): ActivityScenario<ShareActivity> {
                 val intent = Intent(context, ShareActivity::class.java).setAction(Intent.ACTION_SEND_MULTIPLE).setType("image/png")
                     .putExtra(Intent.EXTRA_TEXT, SpannedString("styled fixture text"))
                     .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(streams))
                 return ActivityScenario.launch(intent)
             }
-            for ((caseIndex, streams) in cases.withIndex()) {
+            // Принимаются любые файлы: PDF и неизвестные форматы уходят агенту
+            // (байтами либо метаданными с заметкой), отправка не блокируется.
+            for (streams in listOf(listOf(pdf), listOf(unknown), listOf(image, pdf))) {
                 launch(streams).use { scenario ->
                     compose.dismissShareKeyboard(scenario)
                     compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
                     val label = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_unsupported_file)
-                    compose.waitUntil(10_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
-                    compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
-                    compose.onNodeWithText(label).assertIsDisplayed()
-                    if (caseIndex == 3) {
-                        val close = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_close)
-                        compose.onNode(hasScrollAction()).performScrollToNode(hasText(close))
-                        compose.onNodeWithText(close).assertIsDisplayed()
-                        compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
-                        compose.onNodeWithText(label).assertIsDisplayed()
-                        val image = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_image_attached)
-                        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(image).fetchSemanticsNodes().size == 4 }
-                    }
+                    compose.onAllNodesWithText(label).assertCountEquals(0)
                     val newChat = scenario.getString(ru.outsideproarts.oassist.core.ui.R.string.chats_new)
                     compose.onNode(hasScrollAction()).performScrollToNode(hasText(newChat))
                     compose.onNodeWithText(newChat).assertIsDisplayed().performClick()
                     val question = compose.onNodeWithText(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_ask_label))
-                    question.performTextInput("editable question")
+                    question.setQuestionText("editable question")
                     compose.onNodeWithText("editable question").assertExists()
-                    compose.onNodeWithContentDescription(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_send)).assertIsNotEnabled()
-                    compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
-                    compose.onNodeWithText(label).assertIsDisplayed()
-                    scenario.onActivity { assertTrue(ViewModelProvider(it)[ShareSessionViewModel::class.java].turns.isEmpty()) }
-                    assertTrue(requests.isEmpty())
+                    val send = compose.onNodeWithContentDescription(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_send))
+                    compose.waitUntil(10_000) { runCatching { send.assertIsEnabled(); true }.getOrDefault(false) }
                 }
             }
-            launch(listOf(image)).use { scenario ->
+            // Отправка с файлом: PDF уходит document-блоком с base64, картинка — образом.
+            launch(listOf(image, pdf)).use { scenario ->
                 compose.dismissShareKeyboard(scenario)
                 val newChat = scenario.getString(ru.outsideproarts.oassist.core.ui.R.string.chats_new)
                 compose.onNode(hasScrollAction()).performScrollToNode(hasText(newChat))
                 compose.onNodeWithText(newChat).assertIsDisplayed().performClick()
-                compose.onNodeWithText(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_ask_label)).performTextInput("fixture question")
+                compose.onNodeWithText(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_ask_label)).setQuestionText("fixture question")
                 val send = compose.onNodeWithContentDescription(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_send))
                 compose.waitUntil(10_000) { runCatching { send.assertIsEnabled(); true }.getOrDefault(false) }
                 send.performClick()
@@ -147,6 +136,40 @@ class ShareIncomingPayloadUiTest {
                 val encoded = checkNotNull(ru.outsideproarts.oassist.core.provider.ImageCodec.fromBytes(png))
                 assertTrue(body.contains(encoded.mimeType))
                 assertTrue(body.contains(encoded.imageBase64))
+                assertTrue(body.contains("\"document\""))
+                assertTrue(body.contains(java.util.Base64.getEncoder().encodeToString("%PDF".toByteArray())))
+            }
+            // Блокируется только переполнение изображений и нечитаемые вложения.
+            for (streams in listOf(List(5) { image }, listOf(bad))) {
+                val requestsBefore = requests.size
+                launch(streams).use { scenario ->
+                    compose.dismissShareKeyboard(scenario)
+                    compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+                    val label = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_unsupported_file)
+                    compose.waitUntil(10_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
+                    compose.onNodeWithText(label).assertIsDisplayed()
+                    if (streams.size == 5) {
+                        val close = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_close)
+                        compose.onNode(hasScrollAction()).performScrollToNode(hasText(close))
+                        compose.onNodeWithText(close).assertIsDisplayed()
+                        compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
+                        compose.onNodeWithText(label).assertIsDisplayed()
+                        val imageDesc = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_image_attached)
+                        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(imageDesc).fetchSemanticsNodes().size == 4 }
+                    }
+                    val newChat = scenario.getString(ru.outsideproarts.oassist.core.ui.R.string.chats_new)
+                    compose.onNode(hasScrollAction()).performScrollToNode(hasText(newChat))
+                    compose.onNodeWithText(newChat).assertIsDisplayed().performClick()
+                    val question = compose.onNodeWithText(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_ask_label))
+                    question.setQuestionText("editable question")
+                    compose.onNodeWithText("editable question").assertExists()
+                    compose.onNodeWithContentDescription(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_send)).assertIsNotEnabled()
+                    compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
+                    compose.onNodeWithText(label).assertIsDisplayed()
+                    scenario.onActivity { assertTrue(ViewModelProvider(it)[ShareSessionViewModel::class.java].turns.isEmpty()) }
+                    assertEquals(requestsBefore, requests.size)
+                }
             }
             val savedChatId = kotlinx.coroutines.runBlocking {
                 repository.createChat(AssistMode.SHARE, "Saved fixture chat").also { id ->
@@ -174,7 +197,7 @@ class ShareIncomingPayloadUiTest {
                 compose.onNode(hasScrollAction()).performScrollToNode(hasText(longText.take(500)))
                 compose.onNodeWithText(longText.take(500)).assertExists()
                 compose.onNodeWithText(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_ask_label))
-                    .performTextInput("existing chat question")
+                    .setQuestionText("existing chat question")
                 val send = compose.onNodeWithContentDescription(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_send))
                 compose.waitUntil(10_000) { runCatching { send.assertIsEnabled(); true }.getOrDefault(false) }
                 send.performClick()
@@ -184,6 +207,107 @@ class ShareIncomingPayloadUiTest {
                 assertTrue(body.contains("existing chat question"))
                 val encoded = checkNotNull(ru.outsideproarts.oassist.core.provider.ImageCodec.fromBytes(png))
                 assertEquals(4, body.split(encoded.imageBase64).size - 1)
+            }
+        } finally {
+            Diagnostics.swapForTest(oldDiagnostics)
+            uris.forEach { context.contentResolver.delete(it, null, null) }
+            AgentFactory.register(oldFactory); ChatHandle.register(oldRepository); NetworkHandle.register(oldNetwork)
+            http.close(); db.close(); mediaRoot.deleteRecursively()
+        }
+    }
+
+    @Test fun preSendWarningsNameTheRealDeliveryProblem() {
+        val oldFactory = AgentFactory.get()
+        val oldRepository = checkNotNull(ChatHandle.get())
+        val oldNetwork = checkNotNull(NetworkHandle.get())
+        val db = Room.inMemoryDatabaseBuilder(context, OAssistDatabase::class.java).build()
+        val mediaRoot = File(context.cacheDir, "share-ui-warn-${System.nanoTime()}")
+        val repository = ChatRepository(db, ChatMediaStore(mediaRoot))
+        val requests = CopyOnWriteArrayList<JsonObject>()
+        val engine = SseEngine(MockEngineConfig().apply { requestHandlers.add { request ->
+            requests += Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            respond("event: message_start\ndata: {\"type\":\"message_start\"}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"done\"}}\n\nevent: content_block_stop\ndata: {\"index\":0}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+        } })
+        val http = HttpClient(engine) {
+            install(SSE)
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }) }
+        }
+        val profile = ProviderProfile("share-warn", "share-warn", ProviderPreset.CUSTOM, "https://api.anthropic.com/v1", protocol = ModelProtocol.ANTHROPIC_MESSAGES)
+        val client = kotlinx.coroutines.runBlocking { ModelClient.create(Diagnostics, profile, EmptySecrets, http) }
+        var uiProtocol: ModelProtocol = ModelProtocol.OPENAI_COMPLETIONS
+        val factory = object : AgentFactory by oldFactory {
+            override suspend fun modeConfig(mode: AssistMode) = ModeConfig(mode, modelId = "test", soundEnabled = false, autoSaveChats = false)
+            override suspend fun providerForMode(mode: AssistMode) = profile
+            override suspend fun modelClientFor(profile: ProviderProfile): ModelClient = error("Title generation disabled in fixture")
+            override suspend fun protocolFor(mode: AssistMode) = uiProtocol
+            override suspend fun agentFor(profile: ProviderProfile, mode: AssistMode) = AgentLoop(client, ToolRegistry(emptyList(), diagnostics = Diagnostics), approvalPolicy = InMemoryApprovalPolicy(), sessionScope = mode.name, diagnostics = Diagnostics)
+            override suspend fun systemPromptFor(mode: AssistMode, screenContext: String?, sharedContent: String?) = RuntimePrompt("system")
+            override fun usageTotals() = MutableStateFlow(UsageTotalsState())
+            override fun clearSessionApprovals(mode: AssistMode) = Unit
+            override fun resetUsageTotals() = Unit
+            override suspend fun recordModelUsage(usage: ProviderUsage) = Unit
+        }
+        val uris = mutableListOf<Uri>()
+        fun item(name: String, mime: String, bytes: ByteArray): Uri {
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name); put(MediaStore.MediaColumns.MIME_TYPE, mime) }
+            val uri = checkNotNull(context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values))
+            uris += uri
+            context.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+            return uri
+        }
+        val oldDiagnostics = Diagnostics.swapForTest(null)
+        try {
+            AgentFactory.register(factory)
+            ChatHandle.register(repository)
+            NetworkHandle.register(object : NetworkHandle { override val isOnline = MutableStateFlow(true) })
+            val video = item("clip.mp4", "video/mp4", byteArrayOf(0, 1, 2, 3))
+            val bin = item("extra.bin", "application/octet-stream", byteArrayOf(1))
+            fun launch(streams: List<Uri>): ActivityScenario<ShareActivity> {
+                val intent = Intent(context, ShareActivity::class.java).setAction(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+                    .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(streams))
+                return ActivityScenario.launch(intent)
+            }
+            // Видео не уйдёт модели этого протокола: предупреждение до отправки
+            // и честная заметка модели в самом запросе.
+            launch(listOf(video)).use { scenario ->
+                compose.dismissShareKeyboard(scenario)
+                val warning = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_unsupported_model)
+                compose.waitUntil(10_000) {
+                    runCatching { compose.onNode(hasScrollAction()).performScrollToNode(hasText(warning)); true }.getOrDefault(false)
+                }
+                compose.onNodeWithText(warning).assertIsDisplayed()
+                val newChat = scenario.getString(ru.outsideproarts.oassist.core.ui.R.string.chats_new)
+                compose.onNode(hasScrollAction()).performScrollToNode(hasText(newChat))
+                compose.onNodeWithText(newChat).assertIsDisplayed().performClick()
+                compose.onNodeWithText(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_ask_label)).setQuestionText("warn question")
+                val send = compose.onNodeWithContentDescription(scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_send))
+                compose.waitUntil(10_000) { runCatching { send.assertIsEnabled(); true }.getOrDefault(false) }
+                send.performClick()
+                compose.waitUntil(20_000) { requests.isNotEmpty() }
+                assertTrue(requests.single().toString().contains("формат не поддерживается выбранной моделью"))
+            }
+            // Предупреждение следует протоколу модели, а не проводу фикстуры:
+            // для Gemini-протокола видео считается доставимым и UI молчит,
+            // хотя wire-профиль этого сценария всё равно уронит его в заметку.
+            uiProtocol = ModelProtocol.GEMINI_GENERATE
+            launch(listOf(video)).use { scenario ->
+                compose.dismissShareKeyboard(scenario)
+                compose.waitUntil(10_000) {
+                    var ready = false
+                    scenario.onActivity { ready = ViewModelProvider(it)[ShareSessionViewModel::class.java].payloadReady }
+                    ready
+                }
+                val warning = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_unsupported_model)
+                compose.onAllNodesWithText(warning).assertCountEquals(0)
+            }
+            // Пятый файл сверх лимита числа — своё предупреждение.
+            launch(List(5) { bin }).use { scenario ->
+                compose.dismissShareKeyboard(scenario)
+                val warning = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_too_many)
+                compose.waitUntil(10_000) {
+                    runCatching { compose.onNode(hasScrollAction()).performScrollToNode(hasText(warning)); true }.getOrDefault(false)
+                }
+                compose.onNodeWithText(warning).assertIsDisplayed()
             }
         } finally {
             Diagnostics.swapForTest(oldDiagnostics)

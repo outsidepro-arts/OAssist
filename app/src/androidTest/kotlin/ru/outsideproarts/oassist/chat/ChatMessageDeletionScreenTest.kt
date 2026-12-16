@@ -191,6 +191,7 @@ class ChatMessageDeletionScreenTest {
                 // Жест: удержание на пузыре ответа первого хода (у него есть и откат).
                 compose.messageActionMenus()[1].performTouchInput { longClick() }
                 val expected = listOf(
+                    context.getString(UiR.string.msg_action_copy),
                     context.getString(ChatR.string.chat_speak_answer),
                     context.getString(UiR.string.msg_action_delete),
                     context.getString(UiR.string.msg_action_rollback),
@@ -211,6 +212,31 @@ class ChatMessageDeletionScreenTest {
                 compose.runOnIdle { assertEquals("answer first", spoken.joinToString(" ")) }
             }
         }
+    }
+
+    /**
+     * «Копировать» на ответе агента (пункт меню по удержанию) кладёт текст ответа
+     * в буфер обмена. Дублирование пункта Accessibility-действием проверяет
+     * [messageActionsMenuOpensByLongPressAndDuplicatesAccessibilityActions].
+     */
+    @Test fun copyActionCopiesAgentAnswerToClipboard() = runBlocking {
+        ChatPersistenceFixture().use { fixture ->
+            val id = fixture.repository.createChat(AssistMode.CHAT, "Source")
+            fixture.repository.appendTurn(id, StoredTurn(userText = "first", answer = "answer first"))
+            withScreen(fixture, id, "Source") { vm, _ ->
+                compose.waitUntil(10_000) { vm.turnStore.size == 1 }
+                awaitActionMenus(2)
+                // Пузыри ленты: [вы 1, ответ 1] — действие на ответе агента.
+                compose.openMessageActions(1)
+                compose.onNodeWithText(context.getString(UiR.string.msg_action_copy)).performClick()
+                compose.runOnIdle { assertEquals("answer first", clipboardText()) }
+            }
+        }
+    }
+
+    private fun clipboardText(): String? {
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        return clipboard.primaryClip?.getItemAt(0)?.text?.toString()
     }
 
     /**

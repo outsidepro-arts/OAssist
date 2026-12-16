@@ -21,6 +21,7 @@ import io.ktor.http.takeFrom
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -38,15 +39,19 @@ import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.provider.EndpointConfig
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import ru.outsideproarts.oassist.core.provider.ModelClient
+import ru.outsideproarts.oassist.core.provider.OPENAI_AUDIO_FILE_FORMATS
 import ru.outsideproarts.oassist.core.provider.ProviderAuth
 import ru.outsideproarts.oassist.core.provider.ProviderError
 import ru.outsideproarts.oassist.core.provider.ProviderJson
 import ru.outsideproarts.oassist.core.provider.RateLimitHeaders
+import ru.outsideproarts.oassist.core.provider.dataUri
 import ru.outsideproarts.oassist.core.provider.detectStreamErrorMessage
 import ru.outsideproarts.oassist.core.provider.dialogKey
 import ru.outsideproarts.oassist.core.provider.fetchModelCatalog
+import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
 import ru.outsideproarts.oassist.core.provider.isProtocolUnsupportedMessage
 import ru.outsideproarts.oassist.core.provider.resolveProviderAuth
+import ru.outsideproarts.oassist.core.provider.supportsFileMime
 import ru.outsideproarts.oassist.core.provider.withRateLimits
 
 class OpenAiCompatibleClient internal constructor(
@@ -249,49 +254,79 @@ class OpenAiCompatibleClient internal constructor(
             ChatRole.TOOL -> "tool"
         }
 
-        internal fun ChatMessage.toDto(): ChatMessageDto = ChatMessageDto(
-            role = role.toWire(),
-            // Пустой assistant-текст с tool_calls — как null (строгость серверов различается).
-            // Контент массивом parts (текст + input_audio + image_url), иначе строкой.
-            content = when {
-                audio != null || images.isNotEmpty() -> buildJsonArray {
-                    if (content.isNotEmpty()) {
-                        add(buildJsonObject {
-                            put("type", "text")
-                            put("text", content)
-                        })
-                    }
-                    audio?.let { audioPart ->
-                        add(buildJsonObject {
-                            put("type", "input_audio")
-                            put("input_audio", buildJsonObject {
-                                put("data", audioPart.wavBase64)
-                                put("format", "wav")
+        /**
+         * Файл в chat completions: wav/mp3 — `input_audio`, PDF — `file` c `file_data`.
+         * Остальное (видео и пр.) провод не принимает — см. [filesUnsupportedNote].
+         */
+        private fun fileWirePart(file: ru.outsideproarts.oassist.core.model.FilePart): JsonObject = buildJsonObject {
+            val audioFormat = OPENAI_AUDIO_FILE_FORMATS[file.mimeType]
+            if (audioFormat != null) {
+                put("type", "input_audio")
+                put("input_audio", buildJsonObject {
+                    put("data", file.dataBase64)
+                    put("format", audioFormat)
+                })
+            } else {
+                put("type", "file")
+                put("file", buildJsonObject {
+                    put("filename", file.name)
+                    put("file_data", file.dataUri())
+                })
+            }
+        }
+
+        internal fun ChatMessage.toDto(): ChatMessageDto {
+            // Файлы вне возможностей провода байтами не уходят — вместо них
+            // заметка в тексте, чтобы модель не выдумывала содержимое.
+            val (wireFiles, droppedFiles) = files.partition {
+                ModelProtocol.OPENAI_COMPLETIONS.supportsFileMime(it.mimeType)
+            }
+            val textBody = content + filesUnsupportedNote(droppedFiles)
+            return ChatMessageDto(
+                role = role.toWire(),
+                // Пустой assistant-текст с tool_calls — как null (строгость серверов различается).
+                // Контент массивом parts (текст + input_audio + image_url + file), иначе строкой.
+                content = when {
+                    audio != null || images.isNotEmpty() || wireFiles.isNotEmpty() -> buildJsonArray {
+                        if (textBody.isNotEmpty()) {
+                            add(buildJsonObject {
+                                put("type", "text")
+                                put("text", textBody)
                             })
-                        })
-                    }
-                    images.forEach { img ->
-                        add(buildJsonObject {
-                            put("type", "image_url")
-                            put("image_url", buildJsonObject {
-                                put("url", ImageCodec.dataUri(img))
+                        }
+                        audio?.let { audioPart ->
+                            add(buildJsonObject {
+                                put("type", "input_audio")
+                                put("input_audio", buildJsonObject {
+                                    put("data", audioPart.wavBase64)
+                                    put("format", "wav")
+                                })
                             })
-                        })
+                        }
+                        images.forEach { img ->
+                            add(buildJsonObject {
+                                put("type", "image_url")
+                                put("image_url", buildJsonObject {
+                                    put("url", ImageCodec.dataUri(img))
+                                })
+                            })
+                        }
+                        wireFiles.forEach { file -> add(fileWirePart(file)) }
                     }
-                }
-                else -> content.takeIf { it.isNotEmpty() }?.let { JsonPrimitive(it) }
-            },
-            toolCallId = toolCallId,
-            toolCalls = toolCalls?.map { call ->
-                ToolCallRequestDto(
-                    id = call.id,
-                    function = ToolCallRequestFunctionDto(
-                        name = call.name,
-                        arguments = call.argumentsJson,
-                    ),
-                )
-            },
-        )
+                    else -> textBody.takeIf { it.isNotEmpty() }?.let { JsonPrimitive(it) }
+                },
+                toolCallId = toolCallId,
+                toolCalls = toolCalls?.map { call ->
+                    ToolCallRequestDto(
+                        id = call.id,
+                        function = ToolCallRequestFunctionDto(
+                            name = call.name,
+                            arguments = call.argumentsJson,
+                        ),
+                    )
+                },
+            )
+        }
 
         /**
          * Tool-сообщение с образами в OpenAI не отправить (контент tool-роли — только текст),

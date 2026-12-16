@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.OAssist" parent="Theme.AppCompat.DayNight">
+    <!-- NoActionBar: системная панель с заголовком окна («OAssist») не нужна —
+         у экранов своя шапка, а её узел перехватывал TalkBack-фокус при прокрутке.
+         Прежний android:windowNoTitle на AppCompat не действует. -->
+    <style name="Theme.OAssist" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowNoTitle">true</item>
     </style>
     <style name="Theme.OAssist.Share" parent="Theme.OAssist" />
     <style name="Theme.OAssist.Assist" parent="Theme.OAssist">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">true</item>
     </style>
     <style name="Theme.OAssist.Consent" parent="Theme.OAssist.Assist" />

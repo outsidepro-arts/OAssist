@@ -64,9 +64,13 @@ class ShareSessionViewModelTest {
         owners.add(ViewModelStore().apply { put("share", vm) })
     }
     private fun summary(id: String) = ChatSummary(id, id, ChatKind.REGULAR, AssistMode.SHARE, 0, 0)
-    private fun request(text: String = "question") = ShareAskRequest(text, text, ModelUserInput(text), "content")
+    private fun request(
+        text: String = "question",
+        images: List<ImagePart> = emptyList(),
+        files: List<FilePart> = emptyList(),
+    ) = ShareAskRequest(text, text, ModelUserInput(text), "content", images = images, files = files)
     private fun ready(vm: ShareSessionViewModel, id: String? = null) {
-        vm.loadPayload { emptyList() }
+        vm.loadPayload { ShareAttachments() }
         if (id == null) vm.newChat() else vm.openChat(summary(id))
         dispatcher.scheduler.runCurrent()
     }
@@ -75,7 +79,7 @@ class ShareSessionViewModelTest {
         val vm = vm()
         val release = CompletableDeferred<List<ImagePart>>()
         vm.newChat()
-        vm.loadPayload { release.await() }
+        vm.loadPayload { ShareAttachments(release.await()) }
         runCurrent()
         vm.ask(request())
         runCurrent()
@@ -85,7 +89,7 @@ class ShareSessionViewModelTest {
         release.complete(images)
         runCurrent()
         assertTrue(vm.canSend)
-        vm.ask(request())
+        vm.ask(request(images = images))
         images.clear()
         runCurrent()
         val saved = storage.rows.getValue(checkNotNull(vm.chatId)).single()
@@ -99,15 +103,79 @@ class ShareSessionViewModelTest {
         assertEquals(saved.turn.userImages, requests.last().first { it.role == ChatRole.USER }.images)
     }
 
+    @Test fun sharedFilesRideRequestAndSavedTurn() = runTest(dispatcher) {
+        val vm = vm()
+        val file = FilePart("doc.pdf", "application/pdf", "JVBERi0=")
+        vm.loadPayload {
+            ShareAttachments(files = listOf(SharedFile("doc.pdf", "application/pdf", part = file)))
+        }
+        vm.newChat()
+        dispatcher.scheduler.runCurrent()
+        vm.ask(request(files = listOf(file)))
+        runCurrent()
+
+        val saved = storage.rows.getValue(checkNotNull(vm.chatId)).single()
+        assertEquals(listOf(file), requests.single().last().files)
+        assertEquals(listOf(file), saved.turn.userFiles)
+    }
+
+    /**
+     * Вложения принадлежат запросу, а не текущему share-интенту: повтор генерации
+     * старого хода пересылает вложения этого хода и не перезаписывает их чужими
+     * (session-файл не должен ни уйти в модель, ни попасть в сохранённый ход).
+     */
+    @Test fun regenerateResendsTurnOwnAttachmentsNotSessionPayload() = runTest(dispatcher) {
+        val vm = vm()
+        val sessionFile = FilePart("session.pdf", "application/pdf", "U0VTU0lPTg==")
+        val turnFile = FilePart("turn.pdf", "application/pdf", "VFVSTg==")
+        vm.loadPayload {
+            ShareAttachments(files = listOf(SharedFile("session.pdf", "application/pdf", part = sessionFile)))
+        }
+        vm.newChat()
+        dispatcher.scheduler.runCurrent()
+        val turnRequest = ShareAskRequest(
+            query = "first",
+            userMsg = "first",
+            modelInput = ModelUserInput("first", listOf(ContextData(ContextSource.SHARED_CONTENT, "Файл: turn.pdf"))),
+            contentDesc = "Файл: turn.pdf",
+            files = listOf(turnFile),
+        )
+        vm.ask(turnRequest)
+        runCurrent()
+        val turnId = checkNotNull(vm.turns.single().id)
+
+        // Запрос повтора строится из хода (как это делает UI): вложения и описание — хода.
+        val templates = SharePromptTemplates(
+            text = "Текст: %1\$s\n",
+            image = "Изображение: %1\$s\n",
+            file = "Файл: %1\$s\n",
+            fileText = "Файл %1\$s:\n%2\$s\n",
+            fileTooLarge = "Большой: %1\$s (%2\$d)\n",
+            fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
+            fileTooMany = "Лишний: %1\$s (%2\$d)\n",
+            fileUnreadable = "Нечитаемый: %1\$s\n",
+        )
+        val regenerated = shareAskOf(SharePayload(null, emptyList(), emptyList()), templates, emptyList(), vm.turns.single().turn)
+        assertEquals(listOf(turnFile), regenerated.files)
+        assertEquals("Файл: turn.pdf", regenerated.contentDesc)
+
+        vm.regenerateTurn(turnId, regenerated)
+        runCurrent()
+
+        assertEquals(listOf(turnFile), requests.last().last().files)
+        val resaved = storage.rows.getValue(checkNotNull(vm.chatId)).single()
+        assertEquals(listOf(turnFile), resaved.turn.userFiles)
+    }
+
     @Test fun recreationKeepsOnePayloadLoadAndOneActiveStream() = runTest(dispatcher) {
         val vm = vm()
         vm.restoreAfterProcessDeath(false, null)
         val payload = CompletableDeferred<List<ImagePart>>()
         var loads = 0
-        vm.loadPayload { loads++; payload.await() }
+        vm.loadPayload { loads++; ShareAttachments(payload.await()) }
         runCurrent()
         // The new Activity reconnects to the same retained VM.
-        vm.loadPayload { loads++; emptyList() }
+        vm.loadPayload { loads++; ShareAttachments() }
         payload.complete(emptyList())
         vm.newChat()
         runCurrent()
@@ -293,7 +361,7 @@ class ShareSessionViewModelTest {
         vm.newChat()
         runCurrent()
         assertFalse(vm.payloadReady)
-        vm.loadPayload { emptyList() }
+        vm.loadPayload { ShareAttachments() }
         runCurrent()
         assertTrue(vm.payloadReady)
         vm.openChat(summary("A"))
@@ -682,16 +750,90 @@ class ShareSessionViewModelTest {
     @Test fun sharedContentRidesContextOnceAndQuestionIsRaw() = runTest(dispatcher) {
         val vm = vm()
         ready(vm, "A")
-        vm.ask(request("первый вопрос"))
+        // Запросы строятся производственной сборкой (контекст описания — как в
+        // Share): без контекста в фикстуре инвариант «один раз» не проверяется.
+        val templates = SharePromptTemplates(
+            text = "Текст: %1\$s\n",
+            image = "Изображение: %1\$s\n",
+            file = "Файл: %1\$s\n",
+            fileText = "Файл %1\$s:\n%2\$s\n",
+            fileTooLarge = "Большой: %1\$s (%2\$d)\n",
+            fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
+            fileTooMany = "Лишний: %1\$s (%2\$d)\n",
+            fileUnreadable = "Нечитаемый: %1\$s\n",
+        )
+        val payload = SharePayload("shared text", emptyList(), emptyList())
+        val textFile = SharedFile("notes.txt", "text/plain", text = "общий текст")
+        vm.ask(buildShareAsk(payload, "первый вопрос", templates, emptyList(), listOf(textFile)))
         runCurrent()
-        vm.ask(request("второй вопрос"))
+        vm.ask(buildShareAsk(payload, "второй вопрос", templates, emptyList(), listOf(textFile)))
         runCurrent()
 
         // Вопрос уходит сырым текстом (как в Chat); общий контент — один раз
-        // контекстом запроса, исторические конверты не несут его повторов.
+        // контекстом текущего запроса, исторические конверты не несут его повторов.
         val body = requests.last().joinToString("\n") { it.content }
         assertTrue("вопрос не сырой: $body", body.contains("\"request\":\"второй вопрос\""))
+        assertTrue("описание контента не доставлено", body.contains("общий текст"))
         assertEquals(1, Regex("\"SHARED_CONTENT\"").findAll(body).count())
+        // Считаем и сам текст описания: маркер источника не заметит дубль внутри записи.
+        assertEquals(1, Regex("общий текст").findAll(body).count())
+    }
+
+    @Test fun fileSkipReasonsMapToDistinctNotes() {
+        val templates = SharePromptTemplates(
+            text = "Текст: %1\$s\n",
+            image = "Изображение: %1\$s\n",
+            file = "Файл: %1\$s\n",
+            fileText = "Файл %1\$s:\n%2\$s\n",
+            fileTooLarge = "Большой: %1\$s (%2\$d)\n",
+            fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
+            fileTooMany = "Лишний: %1\$s (%2\$d)\n",
+            fileUnreadable = "Нечитаемый: %1\$s\n",
+        )
+        val files = listOf(
+            SharedFile("big.mp4", "video/mpeg", unavailable = SharedFileUnavailable.TOO_LARGE),
+            SharedFile("sum.pdf", "application/pdf", unavailable = SharedFileUnavailable.TOTAL_LIMIT),
+            SharedFile("extra.bin", "application/octet-stream", unavailable = SharedFileUnavailable.TOO_MANY),
+            SharedFile("bad.bin", "application/octet-stream", unavailable = SharedFileUnavailable.UNREADABLE),
+            // Legacy-файл без причины — как нечитаемый, сборка запроса не падает.
+            SharedFile("gone.dat", "application/octet-stream"),
+        )
+        val desc = buildShareAsk(SharePayload(null, emptyList(), emptyList()), "вопрос", templates, emptyList(), files)
+            .contentDesc
+        assertTrue(desc.contains("Большой: big.mp4 (video/mpeg) (4)"))
+        assertTrue(desc.contains("Суммарно: sum.pdf (application/pdf) (8)"))
+        assertTrue(desc.contains("Лишний: extra.bin (application/octet-stream) (4)"))
+        assertTrue(desc.contains("Нечитаемый: bad.bin (application/octet-stream)"))
+        assertTrue(desc.contains("Нечитаемый: gone.dat (application/octet-stream)"))
+    }
+
+    @Test fun fileDeliveryWarningCoversSkipReasonsAndModelSupport() {
+        val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
+        assertEquals(
+            R.string.share_file_skip_unsupported_model,
+            fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS),
+        )
+        assertNull(fileDeliveryWarning(video, ModelProtocol.GEMINI_GENERATE))
+        // Протокол неизвестен — недоставку не утверждаем.
+        assertNull(fileDeliveryWarning(video, null))
+        assertEquals(
+            R.string.share_file_skip_too_large,
+            fileDeliveryWarning(SharedFile("big", "video/mpeg", unavailable = SharedFileUnavailable.TOO_LARGE), null),
+        )
+        assertEquals(
+            R.string.share_file_skip_total_limit,
+            fileDeliveryWarning(SharedFile("a", "application/pdf", unavailable = SharedFileUnavailable.TOTAL_LIMIT), null),
+        )
+        assertEquals(
+            R.string.share_file_skip_too_many,
+            fileDeliveryWarning(SharedFile("b", "application/pdf", unavailable = SharedFileUnavailable.TOO_MANY), null),
+        )
+        assertEquals(
+            R.string.share_file_skip_unreadable,
+            fileDeliveryWarning(SharedFile("c", "application/pdf", unavailable = SharedFileUnavailable.UNREADABLE), null),
+        )
+        // Текстовый файл уезжает контекстом запроса на любом протоколе.
+        assertNull(fileDeliveryWarning(SharedFile("n.txt", "text/plain", text = "x"), ModelProtocol.ANTHROPIC_MESSAGES))
     }
 
     @Test fun pinOfPastTurnUpdatesMemoryAndStorage_andPinOfCurrentRidesItsRecord() = runTest(dispatcher) {
@@ -814,9 +956,9 @@ class ShareSessionViewModelTest {
         val vm = vm()
         val image = ImagePart("aW1hZ2U=")
         vm.newChat()
-        vm.loadPayload { listOf(image) }
+        vm.loadPayload { ShareAttachments(images = listOf(image)) }
         runCurrent()
-        vm.ask(request("первый"))
+        vm.ask(request("первый", images = listOf(image)))
         runCurrent()
         val pastId = vm.turns.single().id
 

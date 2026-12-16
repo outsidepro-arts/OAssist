@@ -10,10 +10,14 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ChatRole
+import ru.outsideproarts.oassist.core.model.FilePart
 import ru.outsideproarts.oassist.core.model.ImagePart
+import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.provider.ProviderError
 import ru.outsideproarts.oassist.core.provider.ProviderJson
+import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
 import ru.outsideproarts.oassist.core.provider.openai.ToolSchemaDto
+import ru.outsideproarts.oassist.core.provider.supportsFileMime
 
 /**
  * Маппинг доменных сообщений в формат Anthropic Messages API:
@@ -94,7 +98,7 @@ internal fun mapAnthropicMessages(
                     if (msg.images.isEmpty()) {
                         put("content", msg.content)
                     } else {
-                        put("content", contentBlocks(msg.content, msg.images))
+                        put("content", contentBlocks(msg.content, msg.images, emptyList()))
                     }
                 })),
             )
@@ -151,20 +155,26 @@ private fun parseAnthropicInput(argumentsJson: String) =
     runCatching { ProviderJson.parseToJsonElement(argumentsJson).jsonObject }
         .getOrElse { JsonObject(emptyMap()) }
 
-/** User-сообщение: строкой без образов, блоками (text + image) с образами. */
+/** User-сообщение: строкой без образов и файлов, блоками (text + image + document) с ними. */
 private fun userContentDto(msg: ChatMessage): AnthropicMessageDto =
-    if (msg.images.isEmpty()) {
+    if (msg.images.isEmpty() && msg.files.isEmpty()) {
         AnthropicMessageDto("user", JsonPrimitive(msg.content))
     } else {
-        AnthropicMessageDto("user", contentBlocks(msg.content, msg.images))
+        AnthropicMessageDto("user", contentBlocks(msg.content, msg.images, msg.files))
     }
 
-private fun contentBlocks(text: String, images: List<ImagePart>): JsonArray =
-    JsonArray(buildList {
-        if (text.isNotEmpty()) {
+/**
+ * Блоки контента: текст (с заметками о непереданных файлах), образы и PDF-документы.
+ * Anthropic не принимает аудио/видео файлами — такие вложения уходят заметкой.
+ */
+private fun contentBlocks(text: String, images: List<ImagePart>, files: List<FilePart>): JsonArray {
+    val (documents, dropped) = files.partition { ModelProtocol.ANTHROPIC_MESSAGES.supportsFileMime(it.mimeType) }
+    return JsonArray(buildList {
+        val body = text + filesUnsupportedNote(dropped)
+        if (body.isNotEmpty()) {
             add(buildJsonObject {
                 put("type", "text")
-                put("text", text)
+                put("text", body)
             })
         }
         images.forEach { img ->
@@ -177,4 +187,15 @@ private fun contentBlocks(text: String, images: List<ImagePart>): JsonArray =
                 })
             })
         }
+        documents.forEach { file ->
+            add(buildJsonObject {
+                put("type", "document")
+                put("source", buildJsonObject {
+                    put("type", "base64")
+                    put("media_type", file.mimeType)
+                    put("data", file.dataBase64)
+                })
+            })
+        }
     })
+}

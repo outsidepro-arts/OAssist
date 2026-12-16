@@ -49,6 +49,14 @@ internal fun mapGeminiContents(messages: List<ChatMessage>, replayOrigin: String
                             data = img.imageBase64,
                         )))
                     }
+                    // Файлы-вложения: Gemini принимает inlineData с любым MIME
+                    // (видео, аудио, PDF, текст) — байты уходят как есть.
+                    msg.files.forEach { file ->
+                        add(GeminiPartDto(inlineData = GeminiBlobDto(
+                            mimeType = file.mimeType,
+                            data = file.dataBase64,
+                        )))
+                    }
                     // Пустой ход без аудио — как раньше: один пустой текстовый парт.
                     if (isEmpty()) add(GeminiPartDto(text = ""))
                 },

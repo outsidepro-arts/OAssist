@@ -100,6 +100,10 @@ class RoutingModelClient internal constructor(
         return listOf(primary) + FALLBACK_ORDER.filter { it != primary }
     }
 
+    /** Первый протокол, которым пойдёт запрос (та же логика, что у [protocolsFor]). */
+    override suspend fun resolvedProtocol(modelId: String): ModelProtocol =
+        protocolsFor(modelId, protocolOverride(modelId)).first()
+
     override suspend fun fetchModels(): List<ModelInfo> {
         if (fetchScheme == ModelFetchScheme.NONE) return emptyList()
         // Auth листинга следует фиксированному протоколу (нативная схема),
