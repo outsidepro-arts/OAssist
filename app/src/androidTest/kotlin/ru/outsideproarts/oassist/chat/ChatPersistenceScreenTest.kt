@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -156,6 +157,128 @@ class ChatPersistenceScreenTest {
                     }
                 }
             }
+    }
+
+    @Test fun saveAsChatMovesAssistantSessionToNewChatAndOpensIt() = runBlocking {
+        ChatPersistenceFixture().use { fixture ->
+            fixture.repository.replaceAssistantTurns {
+                listOf(StoredTurnEntry("turn-a", StoredTurn(userText = "вопрос", answer = "ответ")))
+            }
+            withScreen(fixture, ChatRepository.ASSISTANT_CHAT_ID, "") { vm, _ ->
+                compose.waitUntil(10_000) {
+                    vm.chatKind == ChatKind.ASSISTANT && vm.turnStore.isNotEmpty()
+                }
+                compose.onNodeWithContentDescription(context.getString(UiR.string.ui_more)).performClick()
+                compose.onNodeWithText(context.getString(ChatR.string.chat_save_as_chat)).performClick()
+                compose.waitUntil(10_000) {
+                    vm.chatId != null && vm.chatId != ChatRepository.ASSISTANT_CHAT_ID && !vm.isLoadingHistory
+                }
+                val movedId = vm.chatId!!
+                compose.runOnIdle {
+                    assertEquals(ChatKind.REGULAR, vm.chatKind)
+                    // Название — placeholder от первого сообщения (генерация
+                    // моделью в тесте не запускается: AgentFactory не зарегистрирован).
+                    assertEquals("вопрос", vm.chatTitle)
+                }
+                compose.waitUntil(10_000) {
+                    runBlocking {
+                        fixture.repository.getChat(ChatRepository.ASSISTANT_CHAT_ID) == null &&
+                            fixture.repository.loadTurns(movedId).size == 1
+                    }
+                }
+                runBlocking {
+                    val summary = fixture.repository.getChat(movedId)!!
+                    assertEquals(ChatKind.REGULAR, summary.kind)
+                    assertEquals("вопрос", summary.title)
+                    assertEquals(listOf("вопрос"), fixture.repository.loadTurns(movedId).map { it.userText })
+                    assertNull(fixture.repository.getChat(ChatRepository.ASSISTANT_CHAT_ID))
+                }
+                // Запись «Ассистент» исчезла из списка чатов, перенесённый чат в нём.
+                compose.onNodeWithContentDescription(context.getString(ChatR.string.chat_open_list)).performClick()
+                assertTrue(
+                    compose.onAllNodesWithText(context.getString(UiR.string.chats_assistant_title))
+                        .fetchSemanticsNodes().isEmpty(),
+                )
+                assertTrue(
+                    compose.onAllNodes(chatRowMatcher("вопрос")).fetchSemanticsNodes().isNotEmpty(),
+                )
+            }
+        }
+    }
+
+    @Test fun saveAsChatIsNotOfferedForRegularChats() = runBlocking {
+        ChatPersistenceFixture().use { fixture ->
+            val id = fixture.repository.createChat(AssistMode.CHAT, "Source")
+            fixture.repository.appendTurn(id, StoredTurn(userText = "вопрос", answer = "ответ"))
+            withScreen(fixture, id, "Source") { vm, _ ->
+                compose.waitUntil(10_000) { vm.turnStore.isNotEmpty() }
+                compose.onNodeWithContentDescription(context.getString(UiR.string.ui_more)).performClick()
+                assertTrue(
+                    compose.onAllNodesWithText(context.getString(ChatR.string.chat_save_as_chat))
+                        .fetchSemanticsNodes().isEmpty(),
+                )
+                assertTrue(
+                    compose.onAllNodesWithText(context.getString(ChatR.string.chat_delete_current))
+                        .fetchSemanticsNodes().isNotEmpty(),
+                )
+            }
+        }
+    }
+
+    /** Регрессия гонки переноса: отправка во время переноса не запускает ход
+     *  (иначе он ушёл бы в уже стёртый слот) и не теряет введённый текст. */
+    @Test fun sendingDuringAssistantMoveIsIgnoredAndInputSurvives() = runBlocking {
+        GatedExecutor().use { gate ->
+            ChatPersistenceFixture(transactionExecutor = gate).use { fixture ->
+                fixture.repository.replaceAssistantTurns {
+                    listOf(StoredTurnEntry("turn-a", StoredTurn(userText = "вопрос", answer = "ответ")))
+                }
+                withScreen(fixture, ChatRepository.ASSISTANT_CHAT_ID, "", gate::releaseAll) { vm, requests ->
+                    compose.waitUntil(10_000) {
+                        vm.chatKind == ChatKind.ASSISTANT && vm.turnStore.isNotEmpty()
+                    }
+                    val pending = gate.pauseNext()
+                    compose.onNodeWithContentDescription(context.getString(UiR.string.ui_more)).performClick()
+                    compose.onNodeWithText(context.getString(ChatR.string.chat_save_as_chat)).performClick()
+                    assertTrue(pending.entered.await(10, TimeUnit.SECONDS))
+                    compose.onNodeWithText(context.getString(ChatR.string.chat_input_hint))
+                        .performTextInput("не потеряется")
+                    compose.onNodeWithContentDescription(context.getString(ChatR.string.chat_send)).performClick()
+                    compose.runOnIdle {
+                        assertEquals("не потеряется", vm.input.text)
+                        assertTrue(requests.isEmpty())
+                    }
+                    // Действия сообщений на время переноса скрыты: стирание/откат/
+                    // повтор не должны дёргать уже стёртый слот.
+                    val destructive = listOf(
+                        context.getString(UiR.string.msg_action_delete),
+                        context.getString(UiR.string.msg_action_rollback),
+                        context.getString(UiR.string.msg_action_regenerate),
+                    )
+                    assertTrue(messageActionLabels().none { it in destructive })
+                    pending.release.countDown()
+                    compose.waitUntil(20_000) {
+                        vm.chatId != null && vm.chatId != ChatRepository.ASSISTANT_CHAT_ID && !vm.isLoadingHistory
+                    }
+                    // Сообщение уходит уже в созданный чат.
+                    compose.onNodeWithContentDescription(context.getString(ChatR.string.chat_send)).performClick()
+                    compose.waitUntil(10_000) { requests.size == 1 && !vm.isStreaming }
+                    val movedId = vm.chatId!!
+                    compose.waitUntil(10_000) {
+                        runBlocking { fixture.repository.loadTurns(movedId).size == 2 }
+                    }
+                    assertEquals(
+                        listOf("вопрос", "не потеряется"),
+                        runBlocking { fixture.repository.loadTurns(movedId).map { it.userText } },
+                    )
+                    assertNull(runBlocking { fixture.repository.getChat(ChatRepository.ASSISTANT_CHAT_ID) })
+                    // В перенесённом чате действия сообщений снова доступны.
+                    compose.waitUntil(10_000) {
+                        messageActionLabels().contains(context.getString(UiR.string.msg_action_regenerate))
+                    }
+                }
+            }
+        }
     }
 
     @Test fun failedAppendRetainsBothTurnsAndRetriesWithoutDuplication() = runBlocking {
@@ -546,6 +669,14 @@ class ChatPersistenceScreenTest {
         compose.waitForIdle()
         compose.waitUntil(10_000) { !activeVm.isStreaming }
     }
+
+    /** Метки custom-действий тел сообщений (дубли меню по удержанию). */
+    private fun messageActionLabels(): List<String> =
+        compose.onAllNodes(SemanticsMatcher("message custom actions") {
+            it.config.getOrNull(SemanticsActions.CustomActions) != null
+        }).fetchSemanticsNodes().flatMap { node ->
+            node.config[SemanticsActions.CustomActions].mapNotNull { it.label }
+        }
 
     private fun withScreen(
         fixture: ChatPersistenceFixture,

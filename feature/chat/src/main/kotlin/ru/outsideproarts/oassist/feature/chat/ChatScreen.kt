@@ -185,8 +185,10 @@ fun ChatScreen(
     var autoSaveChats by viewModel::autoSaveChats
     var pendingSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
     var deleteCurrentAsk by remember { mutableStateOf(false) }
-    /** Меню «Ещё» в шапке: сохранить/удалить чат, настройки режима. */
+    /** Меню «Ещё» в шапке: сохранить/удалить чат, сохранить как чат, настройки режима. */
     var moreMenuExpanded by remember { mutableStateOf(false) }
+    /** «Сохранить как чат» выполняется: повторный тап не запускает второй перенос. */
+    var saveAsChatPending by remember { mutableStateOf(false) }
     /** Окно «Информация о чате» (по тапу на заголовок) вместо ленты. */
     var showChatInfo by remember { mutableStateOf(false) }
     // Системный жест «Назад» закрывает статистику и возвращает в чат,
@@ -259,6 +261,7 @@ fun ChatScreen(
     val startVoiceLabel = stringResource(R.string.chat_mic_start)
     val stopVoiceLabel = stringResource(R.string.chat_mic_stop)
     val micIdleLabel = stringResource(R.string.chat_mic_idle)
+    val savedAsChatText = stringResource(R.string.chat_saved_as_chat)
 
     // Голосовой ввод — общий контроллер (toggle-STT, hold-to-talk, разрешения);
     // кнопка и preview-статус — ниже, см. voiceInput.
@@ -582,7 +585,7 @@ fun ChatScreen(
     }
     fun send(text: String, audio: AudioPart? = null) {
         val userMsg = text.trim()
-        if ((userMsg.isEmpty() && audio == null) || isStreaming || viewModel.isLoadingHistory) return
+        if ((userMsg.isEmpty() && audio == null) || isStreaming || viewModel.isLoadingHistory || saveAsChatPending) return
         // Id хода генерируется до записи: реплики ленты сразу несут ручку
         // удаления/отката, а запись использует тот же id строки.
         val turnId = java.util.UUID.randomUUID().toString()
@@ -809,6 +812,94 @@ fun ChatScreen(
         }
     }
 
+    /**
+     * Название перенесённого чата уточняется моделью (как в обычных чатах:
+     * placeholder сразу, генерация в фоне). Название, которое пользователь уже
+     * поменял руками, не перетирается.
+     */
+    fun refineMovedChatTitle(
+        newChatId: String,
+        userMsg: String,
+        firstAnswer: String,
+        expectedTitle: String,
+        diagnosticOperationId: String?,
+    ) {
+        scope.launch(
+            ru.outsideproarts.oassist.core.model.diagnostics.DiagnosticContext(
+                diagnosticOperationId
+                    ?: ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics.newOperationId(),
+            ),
+        ) {
+            val generated = runCatching {
+                ChatTitler.generateTitle(AssistMode.ASSISTANT, userMsg, AgentFactory.get(), firstAnswer = firstAnswer)
+            }.getOrNull() ?: return@launch
+            val repo = ChatHandle.get() ?: return@launch
+            // Пользователь уже переименовал чат — его имя не трогаем.
+            if (repo.getChat(newChatId)?.title != expectedTitle) return@launch
+            repo.renameChat(newChatId, generated)
+            if (chatId == newChatId && chatTitle == expectedTitle) chatTitle = generated
+        }
+    }
+
+    /**
+     * «Сохранить как чат» для «Диалога ассистента» (меню «Ещё»): сессия
+     * переносится из закреплённого слота в новый обычный чат (ходы и медиа,
+     * id ходов новые), запись «Ассистент» очищается. Название — placeholder от
+     * первого сообщения, уточняется моделью как в обычных чатах. После переноса
+     * открывается созданный чат.
+     */
+    fun saveAssistantSessionAsChat() {
+        val repo = ChatHandle.get() ?: return
+        if (chatId == null || chatKind != ChatKind.ASSISTANT) return
+        if (isStreaming || viewModel.isLoadingHistory || saveAsChatPending) return
+        val turns = turnStore.toList()
+        if (turns.isEmpty()) return
+        // Аудио-ход без текста: имя — из первого текстового хода или ответа.
+        val userMsg = turns.firstOrNull { it.turn.userText.isNotBlank() }?.turn?.userText.orEmpty()
+        val firstAnswer = turns.firstOrNull { it.turn.answer.isNotBlank() }?.turn?.answer.orEmpty()
+        val fallbackTitle = ChatTitler.placeholder(userMsg.ifBlank { firstAnswer })
+        val diagnosticOperationId = turns.firstOrNull()?.turn?.diagnosticOperationId
+        saveAsChatPending = true
+        scope.launch {
+            try {
+                // Переносим только полностью записанную сессию: отложенные ходы
+                // должны дойти до БД до снимка.
+                val saved = viewModel.turnSavers
+                    .forChat(ru.outsideproarts.oassist.core.data.chat.ChatRepository.ASSISTANT_CHAT_ID)
+                    .awaitSaved()
+                if (!saved) {
+                    Toast.makeText(context, R.string.chat_save_as_chat_failed, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val movedId = try {
+                    repo.moveAssistantSessionToChat(fallbackTitle)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    null
+                }
+                if (movedId == null) {
+                    Toast.makeText(context, R.string.chat_save_as_chat_failed, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                Toast.makeText(
+                    context,
+                    savedAsChatText.format(fallbackTitle),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                // Слот переехал: его сейвер с отложенными сохранениями больше не
+                // актуален — не должен травмировать «Ошибка сохранения» (как у
+                // удаления чата из списка).
+                viewModel.turnSavers.discard(ru.outsideproarts.oassist.core.data.chat.ChatRepository.ASSISTANT_CHAT_ID)
+                val summary = repo.getChat(movedId) ?: return@launch
+                requestSwitch { openChat(summary) }
+                refineMovedChatTitle(movedId, userMsg, firstAnswer, fallbackTitle, diagnosticOperationId)
+            } finally {
+                saveAsChatPending = false
+            }
+        }
+    }
+
     fun renameChat(summary: ChatSummary, name: String) {
         ChatHandle.get()?.let { repo -> scope.launch { repo.renameChat(summary.id, name) } }
         if (summary.id == chatId) {
@@ -947,7 +1038,7 @@ fun ChatScreen(
      * повтор не запускается — чужой стрим не затирается.
      */
     fun regenerateTurn(turnId: String) {
-        if (isStreaming || viewModel.isLoadingHistory) return
+        if (isStreaming || viewModel.isLoadingHistory || saveAsChatPending) return
         val entry = turnStore.firstOrNull { it.id == turnId }
         val userItem = messages.firstOrNull { it.turnId == turnId && it.role == ChatRole.USER }
         val userMsg = entry?.turn?.userText ?: userItem?.answer ?: return
@@ -1069,14 +1160,14 @@ fun ChatScreen(
             voiceShort = voiceShortText,
         ),
         soundEnabled = soundEnabled,
-        canCapture = !isStreaming && !viewModel.isLoadingHistory,
+        canCapture = !isStreaming && !viewModel.isLoadingHistory && !saveAsChatPending,
         isStreaming = isStreaming,
         onBargeIn = { cancelTurn() },
         stopSpeech = stopSpeech,
         onSendText = { text ->
-            // Итог удержания/распознавания: при загрузке истории текст
-            // не теряется — уходит в поле ввода.
-            if (viewModel.isLoadingHistory) {
+            // Итог удержания/распознавания: при загрузке истории или переносе
+            // сессии ассистента текст не теряется — уходит в поле ввода.
+            if (viewModel.isLoadingHistory || saveAsChatPending) {
                 input = TextFieldValue(text)
             } else {
                 input = TextFieldValue("")
@@ -1190,6 +1281,17 @@ fun ChatScreen(
                             )
                         }
                     }
+                    if (chatKind == ChatKind.ASSISTANT && messages.isNotEmpty() &&
+                        !isStreaming && !viewModel.isLoadingHistory && !saveAsChatPending
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_save_as_chat)) },
+                            onClick = {
+                                moreMenuExpanded = false
+                                saveAssistantSessionAsChat()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = {
                             Text(stringResource(ru.outsideproarts.oassist.core.ui.R.string.ui_mode_settings))
@@ -1230,9 +1332,10 @@ fun ChatScreen(
                                 item.role == ChatRole.ASSISTANT &&
                                 item.answer.isNotBlank()
                             // Действия доступны только для записанных/завершённых ходов:
-                            // во время стрима и загрузки истории лента неизменяема.
+                            // во время стрима, загрузки истории и переноса сессии
+                            // ассистента лента неизменяема.
                             val managedTurnId =
-                                if (!isStreaming && !viewModel.isLoadingHistory) item.turnId else null
+                                if (!isStreaming && !viewModel.isLoadingHistory && !saveAsChatPending) item.turnId else null
                             MessageBubble(
                                 item = item,
                                 // «Копировать» — только ответы агента с непустым текстом.
@@ -1333,8 +1436,8 @@ fun ChatScreen(
                         actionContent
                     },
                     holdLabel = holdActionLabel,
-                    canStartHold = (input.text.isBlank() || isSpeaking) && !isStreaming && !voiceInput.capturing && !viewModel.isLoadingHistory,
-                    holdEnabled = !isStreaming && !viewModel.isLoadingHistory &&
+                    canStartHold = (input.text.isBlank() || isSpeaking) && !isStreaming && !voiceInput.capturing && !viewModel.isLoadingHistory && !saveAsChatPending,
+                    holdEnabled = !isStreaming && !viewModel.isLoadingHistory && !saveAsChatPending &&
                         (input.text.isBlank() || voiceInput.capturing || isSpeaking || voiceInput.holdActive),
                     onVoiceAction = voiceInput::toggle,
                     onHoldStart = voiceInput::startHold,
@@ -1370,7 +1473,7 @@ fun ChatScreen(
                             stopSpeech?.invoke()
                             return@ChatInputButton
                         }
-                        if (viewModel.isLoadingHistory) return@ChatInputButton
+                        if (viewModel.isLoadingHistory || saveAsChatPending) return@ChatInputButton
                         if (input.text.isNotBlank()) {
                             val userMsg = input.text.trim()
                             input = TextFieldValue("")

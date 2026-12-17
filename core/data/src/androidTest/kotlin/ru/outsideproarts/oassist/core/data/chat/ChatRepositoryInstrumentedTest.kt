@@ -570,4 +570,164 @@ class ChatRepositoryInstrumentedTest {
         assertTrue(database.turnDao().listMetaForChat(ChatRepository.ASSISTANT_CHAT_ID).isEmpty())
         assertTrue(files().isEmpty())
     }
+
+    @Test fun moveAssistantSessionTransfersTurnsMediaAndBindsDiagnostics() = runBlocking {
+        val id = ChatRepository.ASSISTANT_CHAT_ID
+        repository.replaceAssistantTurns {
+            listOf(StoredTurnEntry("turn-a", turn("a")), StoredTurnEntry("turn-b", turn("b")))
+        }
+        val previousFiles = files()
+        val bound = mutableListOf<Pair<String, String>>()
+        val deleted = mutableListOf<String>()
+        val discarded = mutableListOf<String>()
+        val mirrorDeletes = mutableMapOf<String, Set<String>>()
+        repository.onDiagnosticBind = { chatId, operationId -> bound.add(chatId to operationId) }
+        repository.onDiagnosticDelete = { chatId, _ -> deleted.add(chatId) }
+        repository.onDiagnosticDiscard = { discarded.add(it) }
+        repository.onTurnsDeleted = { chatId, turnIds -> mirrorDeletes[chatId] = turnIds }
+
+        val movedId = requireNotNull(repository.moveAssistantSessionToChat("Перенос"))
+
+        val summary = repository.getChat(movedId)
+        assertEquals("Перенос", summary?.title)
+        assertEquals(ChatKind.REGULAR, summary?.kind)
+        assertEquals(AssistMode.ASSISTANT, summary?.mode)
+        // Ходы перенесены с новыми id, содержимое (включая медиа) не потеряно.
+        val movedEntries = repository.loadTurnEntries(movedId)
+        assertEquals(listOf(turn("a"), turn("b")), movedEntries.map { it.turn })
+        assertTrue(movedEntries.none { it.id in setOf("turn-a", "turn-b") })
+        // Слот ассистента очищен; диагностика не стёрта, а перепрязана —
+        // ходы переехали, а не уничтожены, живое зеркало не тронуто.
+        assertNull(database.chatDao().findById(id))
+        assertTrue(database.turnDao().listForChat(id).isEmpty())
+        assertTrue(deleted.isEmpty())
+        assertTrue(discarded.isEmpty())
+        assertTrue(mirrorDeletes.isEmpty())
+        assertEquals(setOf(movedId to "operation-a", movedId to "operation-b"), bound.toSet())
+        // Медиа перенесено байт-в-байт, каталог слота пуст.
+        val movedFiles = files()
+        assertEquals(previousFiles.values.toSet(), movedFiles.values.toSet())
+        assertTrue(movedFiles.keys.all { it.startsWith("$movedId/") })
+        reopen()
+        assertEquals(listOf(turn("a"), turn("b")), repository.loadTurns(movedId))
+        assertTrue(files().keys.none { it.startsWith("$id/") })
+    }
+
+    /** Регрессия: живая сессия переиспользует старые id ходов, следующая
+     *  перезапись слота не должна конфликтовать с перенесёнными строками. */
+    @Test fun movedTurnIdsDoNotCollideWithLiveSessionRewrite() = runBlocking {
+        val id = ChatRepository.ASSISTANT_CHAT_ID
+        repository.replaceAssistantTurns { listOf(StoredTurnEntry("turn-a", turn("a"))) }
+
+        val movedId = requireNotNull(repository.moveAssistantSessionToChat("Перенос"))
+        repository.replaceAssistantTurns { listOf(StoredTurnEntry("turn-a", turn("a"))) }
+
+        assertEquals(listOf("turn-a"), database.turnDao().listForChat(id).map { it.id })
+        val movedIds = repository.loadTurnEntries(movedId).map { it.id }
+        assertTrue("turn-a" !in movedIds)
+        assertEquals(listOf(turn("a")), repository.loadTurns(movedId))
+        assertEquals(listOf(turn("a")), repository.loadTurns(id))
+    }
+
+    @Test fun moveEmptyAssistantSessionIsNoOp() = runBlocking {
+        repository.replaceAssistantTurns { emptyList() }
+        assertNull(repository.moveAssistantSessionToChat("Перенос"))
+        assertEquals(0, database.turnDao().listForChat(ChatRepository.ASSISTANT_CHAT_ID).size)
+    }
+
+    @Test fun abortedMoveCleansNewFilesAndKeepsAssistantSlot() = runBlocking {
+        val id = ChatRepository.ASSISTANT_CHAT_ID
+        repository.replaceAssistantTurns {
+            listOf(StoredTurnEntry("turn-a", turn("a")), StoredTurnEntry("turn-b", turn("b")))
+        }
+        val previous = files()
+        abort("INSERT", "turns")
+        assertNotNull(runCatching { repository.moveAssistantSessionToChat("Перенос") }.exceptionOrNull())
+        // Стёрты только новые файлы, слот ассистента не тронут — перенос можно повторить.
+        assertEquals(previous, files())
+        assertEquals(listOf(turn("a"), turn("b")), repository.loadTurns(id))
+        allowWrites()
+        val movedId = requireNotNull(repository.moveAssistantSessionToChat("Перенос"))
+        assertEquals(listOf(turn("a"), turn("b")), repository.loadTurns(movedId))
+        assertTrue(files().keys.all { it.startsWith("$movedId/") })
+    }
+
+    /** Перенос встаёт в очередь за перезаписью и берёт снимок уже после неё:
+     *  смешение ходов двух сессий в одном переносе невозможно. */
+    @Test fun moveQueuedBehindRewriteTakesPostRewriteSnapshot() = runBlocking {
+        val id = ChatRepository.ASSISTANT_CHAT_ID
+        repository.replaceAssistantTurns { listOf(StoredTurnEntry("turn-a", turn("a"))) }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        onQuery = { sql ->
+            if (sql.contains("INSERT", ignoreCase = true) && sql.contains("turns")) {
+                entered.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+        }
+        val rewrite = launch(Dispatchers.IO) {
+            repository.replaceAssistantTurns {
+                listOf(StoredTurnEntry("turn-a", turn("a")), StoredTurnEntry("turn-b", turn("b")))
+            }
+        }
+        var movedId: String? = null
+        val move = launch(Dispatchers.IO) { movedId = repository.moveAssistantSessionToChat("Перенос") }
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            assertFalse(move.isCompleted)
+            release.countDown()
+            rewrite.join()
+            move.join()
+        } finally {
+            release.countDown()
+            onQuery = null
+        }
+        val moved = requireNotNull(movedId)
+        assertEquals(listOf("a", "b"), repository.loadTurns(moved).map { it.userText })
+        assertNull(database.chatDao().findById(id))
+        assertTrue(database.turnDao().listForChat(id).isEmpty())
+        assertTrue(files().keys.none { it.startsWith("$id/") })
+    }
+
+    /** Битый payload переносится строкой как есть: перенос не ампулирует
+     *  нечитаемые ходы, их медиа в каталоге слота остаются на месте. */
+    @Test fun moveTransfersCorruptPayloadsVerbatimAndKeepsTheirMedia() = runBlocking {
+        val id = ChatRepository.ASSISTANT_CHAT_ID
+        repository.replaceAssistantTurns {
+            listOf(StoredTurnEntry("turn-a", turn("a")), StoredTurnEntry("turn-b", turn("b")))
+        }
+        database.turnDao().updatePayload("turn-b", "{corrupt")
+
+        val movedId = requireNotNull(repository.moveAssistantSessionToChat("Перенос"))
+
+        val rows = database.turnDao().listForChat(movedId).sortedBy { it.seq }
+        assertEquals(2, rows.size)
+        assertEquals("{corrupt", rows[1].payload)
+        assertEquals(listOf(turn("a")), repository.loadTurns(movedId))
+        val names = files().keys
+        assertTrue(names.any { it.startsWith("assistant_last/turn-b_") })
+        assertTrue(names.none { it.startsWith("assistant_last/turn-a_") })
+        assertTrue(names.any { it.startsWith("$movedId/") })
+        reopen()
+        assertEquals("{corrupt", database.turnDao().listForChat(movedId).sortedBy { it.seq }[1].payload)
+        assertEquals(listOf(turn("a")), repository.loadTurns(movedId))
+    }
+
+    /** Очистка медиа слота после коммита — best-effort: её сбой не отменяет
+     *  уже состоявшийся перенос и не выдаётся за его провал. */
+    @Test fun moveSucceedsEvenWhenSlotMediaCleanupFails() = runBlocking {
+        val id = ChatRepository.ASSISTANT_CHAT_ID
+        val stored = StoredTurn(userText = "вопрос", answer = "ответ")
+        repository.replaceAssistantTurns { listOf(StoredTurnEntry("turn-a", stored)) }
+        // Файл на месте каталога слота: очистка медиа падает на каждом ходе.
+        mediaRoot.mkdirs()
+        File(mediaRoot, id).writeText("not a directory")
+
+        val movedId = requireNotNull(repository.moveAssistantSessionToChat("Перенос"))
+
+        assertNull(database.chatDao().findById(id))
+        assertEquals(listOf(stored), repository.loadTurns(movedId))
+        reopen()
+        assertEquals(listOf(stored), repository.loadTurns(movedId))
+    }
 }

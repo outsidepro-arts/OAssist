@@ -21,6 +21,7 @@ import ru.outsideproarts.oassist.core.model.ChatKind
 import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ChatSummary
 import ru.outsideproarts.oassist.core.model.MessagePin
+import ru.outsideproarts.oassist.core.model.OAssistLog
 import ru.outsideproarts.oassist.core.model.StoredTurn
 import ru.outsideproarts.oassist.core.model.StoredTurnEntry
 
@@ -304,6 +305,118 @@ class ChatRepository(
                 }
             }
         }
+    }
+
+    /**
+     * Перенос сессии ассистента в обычный чат («Сохранить как чат»): ходы и
+     * медиа копируются в новый чат, закреплённый слот ассистента стирается.
+     * Id ходов новые: живая сессия оверлея хранит старые id и следующая
+     * [replaceAssistantTurns] вставит их обратно — переиспользованные id
+     * столкнулись бы с первичным ключом `turns`. Битые payload переносятся
+     * строками как есть, их медиа остаются в каталоге слота — перенос не
+     * ампулирует нечитаемые ходы (у чтения они пропускаются, но не стираются).
+     * Слот стирается без диагностики и без [onTurnsDeleted]: ходы переехали,
+     * а не уничтожены, живая сессия продолжает диалог со всем контекстом.
+     * Операции диагностики перепрязываются на новый чат — нового владельца
+     * перенесённых ходов.
+     *
+     * Снимок и запись атомарны под замком перезаписи: параллельная
+     * [replaceAssistantTurns] не подмешает в перенос ходы другой сессии.
+     * Ограничения (осознанные): при продолжении живой сессии её следующий снимок
+     * воссоздаст запись «Диалог ассистента» со всей историей — фактически копию
+     * перенесённого чата; гидратация медиа в base64 и запись файлов идут на
+     * диспетчере вызывающего (наследованный паттерн загрузок) — пик памяти
+     * пропорционален размеру сессии.
+     * Возвращает id нового чата; null — сессия пуста (переносить нечего).
+     */
+    suspend fun moveAssistantSessionToChat(title: String): String? {
+        val operationIds = mutableSetOf<String>()
+        val movedId = diagnosticOwnershipLock.withLock {
+            val metas = database.turnDao().listMetaForChat(ASSISTANT_CHAT_ID)
+            if (metas.isEmpty()) return@withLock null
+            val chatId = UUID.randomUUID().toString()
+            val turnIds = mutableListOf<String>()
+            // Старые id перекодированных ходов: после коммита удаляются только
+            // их медиафайлы слота. У битых payload файлы остаются — перенесённые
+            // строки ссылаются на прежние пути.
+            val replacedIds = mutableListOf<String>()
+            var committed = false
+            var failure: Throwable? = null
+            try {
+                val now = clock()
+                val rows = metas.mapIndexed { index, meta ->
+                    val turnId = UUID.randomUUID().toString()
+                    turnIds.add(turnId)
+                    val payload = readPayload(meta)
+                    TurnCodec.diagnosticOperationId(payload)?.let { operationIds.add(it) }
+                    val turn = TurnCodec.decode(payload, media)
+                    val movedPayload = if (turn == null) {
+                        payload
+                    } else {
+                        replacedIds.add(meta.id)
+                        TurnCodec.encode(turn, chatId, turnId, media)
+                    }
+                    TurnEntity(
+                        id = turnId,
+                        chatId = chatId,
+                        seq = index,
+                        payload = movedPayload,
+                        createdAt = meta.createdAt,
+                    )
+                }
+                coroutineContext.ensureActive()
+                withContext(NonCancellable) {
+                    database.withTransaction {
+                        database.chatDao().insert(
+                            ChatEntity(
+                                id = chatId,
+                                title = title,
+                                kind = ChatKind.REGULAR.name,
+                                // Историю создала сессия ассистента; на режим
+                                // продолжения поле не влияет (он выбирается по kind).
+                                mode = AssistMode.ASSISTANT.name,
+                                createdAt = now,
+                                updatedAt = now,
+                            ),
+                        )
+                        rows.forEach { database.turnDao().insert(it) }
+                        database.turnDao().deleteForChat(ASSISTANT_CHAT_ID)
+                        database.chatDao().delete(ASSISTANT_CHAT_ID)
+                    }
+                    committed = true
+                    // Медиа слота — только после коммита: сбой БД не должен
+                    // оставить перенесённые ходы без файлов. Очистка — best-effort:
+                    // перенос уже состоялся, застрявший мусор не должен выглядеть
+                    // как его провал (ложная ошибка при уже созданном чате).
+                    replacedIds.forEach { id ->
+                        try {
+                            media.deleteTurn(ASSISTANT_CHAT_ID, id)
+                        } catch (cleanupError: Exception) {
+                            OAssistLog.warn("ChatRepository", "Move cleanup failed for turn $id", cleanupError)
+                        }
+                    }
+                }
+            } catch (error: Throwable) {
+                failure = error
+                throw error
+            } finally {
+                if (!committed) {
+                    // Стёрты только новые файлы: исходные ходы слота не тронуты.
+                    turnIds.forEach { turnId ->
+                        try {
+                            media.deleteTurn(chatId, turnId)
+                        } catch (cleanupError: Throwable) {
+                            if (failure == null) throw cleanupError
+                            failure.addSuppressed(cleanupError)
+                        }
+                    }
+                }
+            }
+            chatId
+        } ?: return null
+        // Привязка — после снятия замка: bindDiagnosticOperation берёт его сам.
+        operationIds.forEach { bindDiagnosticOperation(movedId, it) }
+        return movedId
     }
 
     /** Полное стирание (wipe/бэкап): чаты, ходы и медиа-файлы. */
