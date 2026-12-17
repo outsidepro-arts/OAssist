@@ -37,13 +37,13 @@ import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.provider.EndpointConfig
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import ru.outsideproarts.oassist.core.provider.ModelClient
-import ru.outsideproarts.oassist.core.provider.OPENAI_AUDIO_FILE_FORMATS
 import ru.outsideproarts.oassist.core.provider.ProviderError
 import ru.outsideproarts.oassist.core.provider.ProviderJson
 import ru.outsideproarts.oassist.core.provider.RateLimitHeaders
 import ru.outsideproarts.oassist.core.provider.dataUri
 import ru.outsideproarts.oassist.core.provider.detectStreamErrorMessage
 import ru.outsideproarts.oassist.core.provider.dialogKey
+import ru.outsideproarts.oassist.core.provider.fileAudioFormat
 import ru.outsideproarts.oassist.core.provider.fetchModelCatalog
 import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
 import ru.outsideproarts.oassist.core.provider.isProtocolUnsupportedMessage
@@ -395,7 +395,7 @@ class OpenAiResponsesClient internal constructor(
                     }
                     wireFiles.forEach { file ->
                         add(buildJsonObject {
-                            val audioFormat = OPENAI_AUDIO_FILE_FORMATS[file.mimeType]
+                            val audioFormat = fileAudioFormat(file.mimeType)
                             if (audioFormat != null) {
                                 put("type", "input_audio")
                                 put("input_audio", buildJsonObject {

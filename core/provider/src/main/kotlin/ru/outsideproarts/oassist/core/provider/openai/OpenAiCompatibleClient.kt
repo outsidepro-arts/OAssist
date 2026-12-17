@@ -39,7 +39,7 @@ import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.provider.EndpointConfig
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import ru.outsideproarts.oassist.core.provider.ModelClient
-import ru.outsideproarts.oassist.core.provider.OPENAI_AUDIO_FILE_FORMATS
+import ru.outsideproarts.oassist.core.provider.fileAudioFormat
 import ru.outsideproarts.oassist.core.provider.ProviderAuth
 import ru.outsideproarts.oassist.core.provider.ProviderError
 import ru.outsideproarts.oassist.core.provider.ProviderJson
@@ -259,7 +259,7 @@ class OpenAiCompatibleClient internal constructor(
          * Остальное (видео и пр.) провод не принимает — см. [filesUnsupportedNote].
          */
         private fun fileWirePart(file: ru.outsideproarts.oassist.core.model.FilePart): JsonObject = buildJsonObject {
-            val audioFormat = OPENAI_AUDIO_FILE_FORMATS[file.mimeType]
+            val audioFormat = fileAudioFormat(file.mimeType)
             if (audioFormat != null) {
                 put("type", "input_audio")
                 put("input_audio", buildJsonObject {
