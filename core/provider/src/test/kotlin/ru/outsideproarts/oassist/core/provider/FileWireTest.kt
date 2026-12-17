@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.outsideproarts.oassist.core.model.FilePart
+import ru.outsideproarts.oassist.core.model.ModelInfo
 import ru.outsideproarts.oassist.core.model.ModelProtocol
 
 /** Правила доставки файлов проводом, лимиты вложений и заметки о недоставке. */
@@ -191,6 +192,28 @@ class FileWireTest {
             ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf")).imagesAdvisory(),
         )
         assertNull(ModelFileSupport(attachment = true, inputModalities = setOf("text", "image")).imagesAdvisory())
+    }
+
+    @Test
+    fun providerListingFactsMapToFileSupport() {
+        // Поле `file` листинга — файловые вложения; набор модальностей проходит как есть.
+        val gemini = ModelInfo("google/gemini-3.8-flash", inputModalities = setOf("text", "image", "video", "file", "audio"))
+        assertEquals(
+            ModelFileSupport(attachment = true, inputModalities = setOf("text", "image", "video", "file", "audio")),
+            gemini.declaredFileSupport(),
+        )
+        // Модель без файловых вложений; листинг без фактов — «нет данных».
+        val textOnly = ModelInfo("m", inputModalities = setOf("text"))
+        assertEquals(ModelFileSupport(attachment = false, inputModalities = setOf("text")), textOnly.declaredFileSupport())
+        assertNull(ModelInfo("m").declaredFileSupport())
+        assertNull(ModelInfo("m", inputModalities = emptySet()).declaredFileSupport())
+
+        // Advisory работает с фактами листинга: видео заявлено — молчим,
+        // не заявлено — честное предупреждение.
+        assertNull(gemini.declaredFileSupport().fileAdvisory("video/mp4"))
+        assertEquals(ModelFileAdvisory.VIDEO, textOnly.declaredFileSupport().fileAdvisory("video/mp4"))
+        // Файлы-вложения покрывают PDF (как и флаг attachment каталога).
+        assertNull(gemini.declaredFileSupport().fileAdvisory("application/pdf"))
     }
 
     @Test

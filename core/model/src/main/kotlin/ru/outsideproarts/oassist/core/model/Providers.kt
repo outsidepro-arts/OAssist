@@ -429,6 +429,22 @@ data class ModelInfo(
     val supportedGenerationMethods: List<String>? = null,
     /** Provider-declared Anthropic modes; independent of the user's capability flags. */
     val anthropicThinking: AnthropicThinkingCapabilities? = null,
+    /**
+     * Провайдер-заявленные входные модальности (`architecture.input_modalities`
+     * листингов OpenRouter-стиля, напр. Polza); null — листинг не сообщил.
+     * Факт модели для advisory и доставки; незаявленное не значит «нет».
+     */
+    val inputModalities: Set<String>? = null,
+    /**
+     * Провайдер-заявленные пути API модели (`endpoints` листинга); null — не
+     * сообщил. Используются для выбора проводного протокола точнее эвристики.
+     */
+    val catalogEndpoints: List<String>? = null,
+    /**
+     * Провайдер-заявленные параметры запроса (`top_provider.supported_parameters`);
+     * null — листинг не сообщил.
+     */
+    val declaredParameters: Set<String>? = null,
 ) {
     /** Unknown metadata is not evidence of incompatibility; never infer purpose from an ID. */
     val isChatCompatible: Boolean

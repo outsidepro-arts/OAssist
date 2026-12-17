@@ -1,6 +1,7 @@
 package ru.outsideproarts.oassist.core.provider
 
 import ru.outsideproarts.oassist.core.model.FilePart
+import ru.outsideproarts.oassist.core.model.ModelInfo
 import ru.outsideproarts.oassist.core.model.ModelProtocol
 
 /**
@@ -171,6 +172,19 @@ fun ModelFileSupport?.fileAdvisory(mimeType: String): ModelFileAdvisory? {
  * одинаковый проводной формат. Как и [fileAdvisory], только предупреждает.
  */
 fun ModelFileSupport?.imagesAdvisory(): ModelFileAdvisory? = fileAdvisory("image/png")
+
+/**
+ * Заявленная провайдерским листингом моделей поддержка входа — факт модели
+ * конкретного профиля, ближе всех к правде. null — листинг не сообщил о входных
+ * модальностях (тогда источник — каталог models.dev, см.
+ * `ModelsDevCatalog.fileSupportForEndpoint`). Поле `file` листингов
+ * OpenRouter-стиля — файловые вложения (документы).
+ */
+fun ModelInfo.declaredFileSupport(): ModelFileSupport? {
+    val modalities = inputModalities ?: return null
+    if (modalities.isEmpty()) return null
+    return ModelFileSupport(attachment = "file" in modalities, inputModalities = modalities)
+}
 
 /** Принимает ли протокол данный MIME байтами; false — файл уходит модель заметкой. */
 fun ModelProtocol.supportsFileMime(mimeType: String): Boolean {

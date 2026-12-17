@@ -7,7 +7,10 @@ import io.ktor.client.request.request
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
 import io.ktor.http.takeFrom
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import ru.outsideproarts.oassist.core.model.ModelInfo
 import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.provider.anthropic.AnthropicClient
@@ -131,10 +134,17 @@ private fun parseModelCatalog(raw: String): CatalogPage {
                     ?: throw ProviderError.Protocol("model catalog: missing next cursor")
                 CatalogCursor("after_id", id)
             } else null
-            CatalogPage("data", dto.data.map {
+            // Расширенные поля листингов OpenRouter-стиля (Polza и др.) — мимо
+            // DTO: сырые узлы той же последовательности `data`.
+            val rawModels = (root["data"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+            CatalogPage("data", dto.data.mapIndexed { index, it ->
                 if (it.id.isBlank()) throw ProviderError.Protocol("model catalog: empty model id")
+                val rawModel = rawModels.getOrNull(index)
                 ModelInfo(id = it.id, label = it.displayName ?: it.name, purpose = it.type,
-                    anthropicThinking = it.thinkingCapabilities())
+                    anthropicThinking = it.thinkingCapabilities(),
+                    inputModalities = rawModel?.stringValues("architecture", "input_modalities"),
+                    catalogEndpoints = rawModel?.stringList("endpoints"),
+                    declaredParameters = rawModel?.stringValues("top_provider", "supported_parameters"))
             }, next)
         }
         "models" in root -> {
@@ -150,6 +160,18 @@ private fun parseModelCatalog(raw: String): CatalogPage {
 }
 
 private const val GEMINI_MODELS_PREFIX = "models/"
+
+/** Строковый массив по пути объекта; отсутствующее/пустое — null («нет данных»). */
+private fun JsonObject.stringValues(vararg path: String): Set<String>? = stringList(*path)?.toSet()
+
+private fun JsonObject.stringList(vararg path: String): List<String>? {
+    var node: JsonElement = this
+    for (key in path) node = (node as? JsonObject)?.get(key) ?: return null
+    val values = (node as? JsonArray).orEmpty()
+        .mapNotNull { (it as? JsonPrimitive)?.takeIf { primitive -> primitive.isString }?.content }
+        .filter { it.isNotBlank() }
+    return values.takeIf { it.isNotEmpty() }
+}
 private const val MODELS_PAGE_SIZE = 100
 private const val MODELS_LIMIT = 1000
 private const val MAX_CATALOG_PAGES = 100

@@ -40,6 +40,29 @@ import ru.outsideproarts.oassist.core.model.ProviderProfile
 class RoutingModelClientTest {
 
     @Test
+    fun declaredFileSupportPrefersProviderListingFacts() = runTest {
+        var metadata: ru.outsideproarts.oassist.core.model.ModelInfo? = null
+        val engine = http { respond("""{"data":[]}""", headers = headersOf("Content-Type", "application/json")) }
+        try {
+            val client = ModelClient.create(ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics,
+                profile(null), emptySecrets, engine, modelInfo = { metadata })
+            // Факты провайдерского листинга — главный источник поддержки входа.
+            metadata = ru.outsideproarts.oassist.core.model.ModelInfo(
+                "google/gemini-3.8-flash", inputModalities = setOf("text", "video", "file"),
+            )
+            assertEquals(
+                ru.outsideproarts.oassist.core.provider.ModelFileSupport(
+                    attachment = true, inputModalities = setOf("text", "video", "file"),
+                ),
+                client.declaredFileSupport("google/gemini-3.8-flash"),
+            )
+            // Листинг без модальностей — «нет фактов»: путь дальше (models.dev) молчит.
+            metadata = ru.outsideproarts.oassist.core.model.ModelInfo("m")
+            assertNull(client.declaredFileSupport("m"))
+        } finally { engine.close() }
+    }
+
+    @Test
     fun fetchedNonChatModelIsRejectedBeforeProbeAndStreamDespiteOverride() = runTest {
         var requests = 0
         val engine = http {

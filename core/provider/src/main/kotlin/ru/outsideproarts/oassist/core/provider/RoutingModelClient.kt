@@ -105,12 +105,13 @@ class RoutingModelClient internal constructor(
         protocolsFor(modelId, protocolOverride(modelId)).first()
 
     /**
-     * Заявленная моделью поддержка входа по каталогу; null — модель/данные
-     * неизвестны. Пресет с известным срезом каталога (OpenCode) — его ключ;
-     * остальные профили («Свой провайдер», прямые) — lookup по хосту эндпоинта
-     * и имени модели (см. `ModelsDevCatalog.fileSupportForEndpoint`).
+     * Заявленная моделью поддержка входа; доставку не блокирует. Источники по
+     * убыванию близости к правде конкретного профиля: провайдерский листинг
+     * моделей (его `input_modalities`) → каталог models.dev → null (молчим).
      */
     override suspend fun declaredFileSupport(modelId: String): ModelFileSupport? {
+        val declared = (modelInfo(modelId) ?: fetchedModels[modelId])?.declaredFileSupport()
+        if (declared != null) return declared
         val catalog = modelsDev ?: return null
         val key = catalogKey(template.baseUrl)
         if (key != null) return catalog.fileSupportFor(key, modelId)
