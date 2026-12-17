@@ -9,9 +9,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import ru.outsideproarts.oassist.core.provider.ModelFileSupport
 import ru.outsideproarts.oassist.core.provider.ProviderJson
 
@@ -106,7 +106,9 @@ class ModelsDevCatalog(
         /**
          * Чистое извлечение среза провайдера из тела `api.json`:
          * `.<providerKey>.models.<id>.provider.npm`, `.name`, `.attachment` и
-         * `.modalities.input`. Кривой JSON — null.
+         * `.modalities.input`. Кривой JSON и кривые типы полей — данные
+         * молча пропускаются («нет данных»), весь срез не рушится; не-объект
+         * на корне/провайдере — null.
          */
         internal fun extractSlice(body: String, providerKey: String): CatalogSlice? {
             val root = runCatching { ProviderJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
@@ -117,15 +119,16 @@ class ModelsDevCatalog(
             val modalities = mutableMapOf<String, Set<String>>()
             for ((id, value) in models) {
                 val model = value as? JsonObject ?: continue
-                val modelNpm = model["provider"]?.jsonObject?.get("npm")?.jsonPrimitive?.content
+                val provider = model["provider"] as? JsonObject
+                val modelNpm = (provider?.get("npm") as? JsonPrimitive)?.content
                 if (!modelNpm.isNullOrBlank()) npm[id] = modelNpm
-                val name = model["name"]?.jsonPrimitive?.content
+                val name = (model["name"] as? JsonPrimitive)?.content
                 if (!name.isNullOrBlank()) names[id] = name
-                val hasAttachment = model["attachment"]?.jsonPrimitive?.booleanOrNull
+                val hasAttachment = (model["attachment"] as? JsonPrimitive)?.booleanOrNull
                 if (hasAttachment != null) attachment[id] = hasAttachment
-                val input = model["modalities"]?.jsonObject?.get("input") as? JsonArray
+                val input = (model["modalities"] as? JsonObject)?.get("input") as? JsonArray
                 val inputSet = input.orEmpty()
-                    .mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    .mapNotNull { runCatching { (it as? JsonPrimitive)?.content }.getOrNull() }
                     .toSet()
                 if (inputSet.isNotEmpty()) modalities[id] = inputSet
             }

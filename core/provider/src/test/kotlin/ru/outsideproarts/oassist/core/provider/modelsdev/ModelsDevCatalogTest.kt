@@ -87,6 +87,40 @@ class ModelsDevCatalogTest {
     }
 
     @Test
+    fun extractSlice_skipsMalformedFieldTypes() {
+        val body = """
+            {
+              "opencode": {
+                "models": {
+                  "weird": {
+                    "name": ["not", "a", "string"],
+                    "provider": "not-an-object",
+                    "attachment": {"oops": true},
+                    "modalities": "oops"
+                  },
+                  "mixed": {"modalities": {"input": ["text", {"x": 1}]}},
+                  "ok": {"name": "OK", "attachment": true, "modalities": {"input": ["text"]}}
+                }
+              }
+            }
+        """.trimIndent()
+
+        val slice = ModelsDevCatalog.extractSlice(body, "opencode")!!
+
+        // Кривые типы полей — «нет данных» по этой модели, срез не рушится.
+        assertNull(slice.nameByModelId["weird"])
+        assertNull(slice.npmByModelId["weird"])
+        assertNull(slice.attachmentByModelId["weird"])
+        assertNull(slice.modalitiesByModelId["weird"])
+        // Не-примитив в элементах input пропускается, примитивы остаются.
+        assertEquals(setOf("text"), slice.modalitiesByModelId["mixed"])
+        // Остальные модели среза целы.
+        assertEquals("OK", slice.nameByModelId["ok"])
+        assertEquals(true, slice.attachmentByModelId["ok"])
+        assertEquals(setOf("text"), slice.modalitiesByModelId["ok"])
+    }
+
+    @Test
     fun extractSlice_badJson_returnsNull() {
         assertNull(ModelsDevCatalog.extractSlice("<html>oops</html>", "opencode"))
         assertNull(ModelsDevCatalog.extractSlice(fixture, "unknown-provider"))

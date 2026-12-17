@@ -145,18 +145,31 @@ fun ModelFileSupport?.fileAdvisory(mimeType: String): ModelFileAdvisory? {
         // флагу: при его отсутствии данных нет — не предупреждаем.
         return if (support.attachment == false) category else null
     }
-    // Модальности известны, но категории в них нет — модель её не заявляет.
-    if (support.inputModalities.isEmpty()) return null
     val declared = when (category) {
         ModelFileAdvisory.IMAGE -> "image" in support.inputModalities
         ModelFileAdvisory.VIDEO -> "video" in support.inputModalities
         ModelFileAdvisory.AUDIO -> "audio" in support.inputModalities
-        // PDF у каталога — отдельная модальность, но и флаг вложений его покрывает.
+        // PDF у каталога — отдельная модальность, но и флаг вложений его покрывает
+        // (PDF уезжает файловым вложением — attachment=false основание и для него).
         ModelFileAdvisory.PDF -> "pdf" in support.inputModalities || support.attachment == true
         ModelFileAdvisory.FILE -> true
     }
-    return if (declared) null else category
+    // Основание для предупреждения — известный список модальностей без категории
+    // либо явный флаг вложений.
+    val hasEvidence = if (category == ModelFileAdvisory.PDF) {
+        support.inputModalities.isNotEmpty() || support.attachment != null
+    } else {
+        support.inputModalities.isNotEmpty()
+    }
+    return if (hasEvidence && !declared) category else null
 }
+
+/**
+ * Advisory каталога моделей для списка изображений-вложений (путь `ImagePart`
+ * в Share): одна категория IMAGE на весь список — изображения резолвятся в
+ * одинаковый проводной формат. Как и [fileAdvisory], только предупреждает.
+ */
+fun ModelFileSupport?.imagesAdvisory(): ModelFileAdvisory? = fileAdvisory("image/png")
 
 /** Принимает ли протокол данный MIME байтами; false — файл уходит модель заметкой. */
 fun ModelProtocol.supportsFileMime(mimeType: String): Boolean {

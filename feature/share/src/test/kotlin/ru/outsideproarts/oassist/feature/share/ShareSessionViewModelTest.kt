@@ -155,6 +155,7 @@ class ShareSessionViewModelTest {
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
         )
         val regenerated = shareAskOf(SharePayload(null, emptyList(), emptyList()), templates, emptyList(), vm.turns.single().turn)
         assertEquals(listOf(turnFile), regenerated.files)
@@ -763,6 +764,7 @@ class ShareSessionViewModelTest {
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
         )
         val payload = SharePayload("shared text", emptyList(), emptyList())
         val textFile = SharedFile("notes.txt", "text/plain", text = "общий текст")
@@ -792,6 +794,7 @@ class ShareSessionViewModelTest {
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
         )
         val files = listOf(
             SharedFile("big.mp4", "video/mpeg", unavailable = SharedFileUnavailable.TOO_LARGE),
@@ -829,6 +832,7 @@ class ShareSessionViewModelTest {
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
         )
         val mb = 1024 * 1024L
         fun file(name: String, mime: String, bytes: Long) = SharedFile(
@@ -1007,6 +1011,7 @@ class ShareSessionViewModelTest {
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
         )
         val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
         val pdf = SharedFile("doc.pdf", "application/pdf", part = FilePart("doc.pdf", "application/pdf", "AAAA"))
@@ -1041,6 +1046,58 @@ class ShareSessionViewModelTest {
             protocol = ModelProtocol.GEMINI_GENERATE,
         )
         assertFalse(plain.contentDesc.contains("Advisory"))
+    }
+
+    @Test fun buildShareAskAdvisoryStaysSilentWhenWireWillNotDeliver() {
+        val templates = SharePromptTemplates(
+            text = "Текст: %1\$s\n",
+            image = "Изображение: %1\$s\n",
+            file = "Файл: %1\$s\n",
+            fileText = "Файл %1\$s:\n%2\$s\n",
+            fileTooLarge = "Большой: %1\$s (%2\$d)\n",
+            fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
+            fileTooMany = "Лишний: %1\$s (%2\$d)\n",
+            fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
+        )
+        // Видео на OpenAI-проводе не уедет байтами (маппер допишет свою заметку):
+        // advisory «содержимое отправлено, но модель может не поддерживать»
+        // противоречил бы ей — предупреждение каталога молчит.
+        val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
+        val support = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image", "pdf"))
+
+        val ask = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            listOf(video),
+            protocol = ModelProtocol.OPENAI_COMPLETIONS,
+            modelSupport = support,
+        )
+        assertFalse(ask.contentDesc.contains("Advisory"))
+        // Файл уходит в запрос целиком — байты вырежет маппер и допишет заметку
+        // недоставки (см. filesUnsupportedNote); advisory про «отправлено, но...»
+        // здесь противоречил бы ей.
+        assertEquals(listOf("clip.mp4"), ask.files.map { it.name })
+
+        // Панель и описание используют один гейт: панель показывает недоставку
+        // (fileContentSkipped), а не advisory.
+        assertTrue(fileContentSkipped(video, ModelProtocol.OPENAI_COMPLETIONS, null))
+        assertNull(fileModelAdvisory(video, ModelProtocol.OPENAI_COMPLETIONS, null, support))
+    }
+
+    @Test fun imagesAdvisoryWarnsOnlyForUndeclaredImages() {
+        // Изображения уезжают на любом проводе: advisory их не режет
+        // (buildShareAsk всегда добавляет их в images), только предупреждает.
+        val textOnly = ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf"))
+        assertEquals(ModelFileAdvisory.IMAGE, imagesModelAdvisory(1, textOnly))
+        // Изображений в ходе нет — предупреждать не о чем.
+        assertNull(imagesModelAdvisory(0, textOnly))
+        // Изображения заявлены либо данных каталога нет — молчим.
+        assertNull(imagesModelAdvisory(1, ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"))))
+        assertNull(imagesModelAdvisory(1, null))
     }
 
     @Test fun pinOfPastTurnUpdatesMemoryAndStorage_andPinOfCurrentRidesItsRecord() = runTest(dispatcher) {

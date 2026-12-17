@@ -158,7 +158,9 @@ class FileWireTest {
         assertNull(unknown.fileAdvisory("video/mp4"))
         assertNull(unknown.fileAdvisory("application/pdf"))
         assertNull(ModelFileSupport().fileAdvisory("video/mp4"))
+        assertNull(ModelFileSupport().fileAdvisory("application/pdf"))
         assertNull(ModelFileSupport().fileAdvisory("application/zip"))
+        assertNull(ModelFileSupport().imagesAdvisory())
 
         // О файлах-вложениях судим только по явному флагу: без него молчим.
         assertNull(ModelFileSupport(attachment = null, inputModalities = setOf("text")).fileAdvisory("application/zip"))
@@ -167,6 +169,28 @@ class FileWireTest {
             ModelFileAdvisory.IMAGE,
             ModelFileSupport(attachment = null, inputModalities = setOf("text")).fileAdvisory("image/png"),
         )
+    }
+
+    @Test
+    fun advisoryTreatsExplicitNoAttachmentAsEvidenceForPdfAndFiles() {
+        // PDF уезжает файловым вложением — явного «вложений нет» достаточно
+        // для предупреждения даже без списка модальностей.
+        val noAttachments = ModelFileSupport(attachment = false)
+        assertEquals(ModelFileAdvisory.PDF, noAttachments.fileAdvisory("application/pdf"))
+        assertEquals(ModelFileAdvisory.FILE, noAttachments.fileAdvisory("application/zip"))
+        // Но без заявления о видео/аудио/изображениях при пустом списке молчим:
+        // данных о модальностях нет, флаг вложений их не заменяет.
+        assertNull(noAttachments.fileAdvisory("video/mp4"))
+        assertNull(noAttachments.imagesAdvisory())
+    }
+
+    @Test
+    fun imagesAdvisoryFlagsOnlyUndeclaredImages() {
+        assertEquals(
+            ModelFileAdvisory.IMAGE,
+            ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf")).imagesAdvisory(),
+        )
+        assertNull(ModelFileSupport(attachment = true, inputModalities = setOf("text", "image")).imagesAdvisory())
     }
 
     @Test

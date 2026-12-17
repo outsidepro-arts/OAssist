@@ -79,6 +79,7 @@ import ru.outsideproarts.oassist.core.model.StoredTurn
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import ru.outsideproarts.oassist.core.provider.fileAdvisory
 import ru.outsideproarts.oassist.core.provider.fileWireLimits
+import ru.outsideproarts.oassist.core.provider.imagesAdvisory
 import ru.outsideproarts.oassist.core.provider.isAudioMime
 import ru.outsideproarts.oassist.core.provider.isVideoMime
 import ru.outsideproarts.oassist.core.provider.supportsFileMime
@@ -477,6 +478,7 @@ internal data class SharePromptTemplates(
     val fileTooMany: String,
     val fileUnreadable: String,
     val fileModelAdvisory: String,
+    val imagesModelAdvisory: String,
 )
 
 /**
@@ -570,13 +572,20 @@ internal fun buildShareAsk(
     val contentDesc = buildString {
         payload.text?.let { append(String.format(templates.text, it)) }
         payload.imageUris.forEach { append(String.format(templates.image, it)) }
+        // Изображения-вложения уезжают на любом проводе, но модель может их
+        // не заявлять по каталогу — честное предупреждение, без блокировки.
+        if (imagesModelAdvisory(payload.imageUris.size, modelSupport) != null) {
+            append(templates.imagesModelAdvisory)
+        }
         files.forEachIndexed { index, file ->
             val label = "${file.name} (${file.mimeType})"
             val problem = problems[index]
             when {
                 file.text != null -> append(String.format(templates.fileText, file.name, file.text))
                 problem == null && file.part != null -> append(
-                    if (modelSupport.fileAdvisory(file.mimeType) != null) {
+                    // Advisory — только когда байты реально уедут проводом;
+                    // иначе строка «содержимое отправлено» лжёт рядом с заметкой маппера.
+                    if (fileModelAdvisory(file, protocol, problem, modelSupport) != null) {
                         String.format(templates.fileModelAdvisory, label)
                     } else {
                         String.format(templates.file, label)
@@ -649,6 +658,27 @@ internal fun shareAskOf(
 }
 
 /**
+ * Подсказки о доставке файлов для UI: проводной протокол и заявленная моделью
+ * поддержка входа (каталог models.dev). Пара читается и обновляется одним
+ * снапшотом — панель не должна мельком видеть протокол от одной модели и
+ * advisory от другой.
+ */
+private data class FileDeliveryHints(
+    val protocol: ModelProtocol?,
+    val support: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
+)
+
+/** Снапшот подсказок доставки для режима SHARE; сбой чтения — null-подсказки. */
+private suspend fun readFileDeliveryHints(factory: AgentFactory): FileDeliveryHints = FileDeliveryHints(
+    protocol = runCatching {
+        factory.protocolFor(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
+    }.getOrNull(),
+    support = runCatching {
+        factory.declaredFileSupport(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
+    }.getOrNull(),
+)
+
+/**
  * Шаринг в два экрана: список диалогов («Новый чат» + сохранённые, без записи
  * ассистента) → выбранный диалог с полной историей, прикреплённым файлом и
  * полем промпта. Каждый ход пишется в выбранный диалог (или создаёт новый).
@@ -687,6 +717,7 @@ private fun ShareFlow(payload: SharePayload) {
         fileTooMany = stringResource(R.string.share_prompt_file_too_many),
         fileUnreadable = stringResource(R.string.share_prompt_file_unreadable),
         fileModelAdvisory = stringResource(R.string.share_prompt_file_model_advisory),
+        imagesModelAdvisory = stringResource(R.string.share_prompt_images_model_advisory),
     )
 
     // Голосовой ввод — общий контроллер (toggle-STT, hold-to-talk, разрешения),
@@ -698,19 +729,18 @@ private fun ShareFlow(payload: SharePayload) {
     // Перечитывается при возврате из «Настроек режима» (включая открытые из MainActivity
     // по mode_config/{mode}) и при возобновлении активности: предупреждения должны
     // следовать за выбором модели, а не за протоколом на момент входа в шаринг.
-    var fileProtocol by remember { mutableStateOf<ModelProtocol?>(null) }
-    // Заявленная моделью поддержка входа (каталог моделей) — advisory-предупреждения
-    // панели и описания запроса; доставку не блокирует.
-    var fileModelSupport by remember { mutableStateOf<ru.outsideproarts.oassist.core.provider.ModelFileSupport?>(null) }
+    // Подсказки доставки: протокол провода и заявленная моделью поддержка
+    // входа (каталог моделей, advisory — доставку не блокирует). Читаются и
+    // обновляются одним снапшотом (см. FileDeliveryHints); перечитываются при
+    // возврате из «Настроек режима» и ON_RESUME — предупреждения должны следовать
+    // за выбором модели, а не за состоянием на момент входа в шаринг.
+    var fileHints by remember { mutableStateOf<FileDeliveryHints?>(null) }
+    val fileProtocol = fileHints?.protocol
+    val fileModelSupport = fileHints?.support
     LaunchedEffect(showModeSettings) {
         if (showModeSettings) return@LaunchedEffect
         val factory = runCatching { AgentFactory.get() }.getOrNull() ?: return@LaunchedEffect
-        fileProtocol = runCatching {
-            factory.protocolFor(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
-        }.getOrNull()
-        fileModelSupport = runCatching {
-            factory.declaredFileSupport(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
-        }.getOrNull()
+        fileHints = readFileDeliveryHints(factory)
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val protocolScope = rememberCoroutineScope()
@@ -719,12 +749,7 @@ private fun ShareFlow(payload: SharePayload) {
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 protocolScope.launch {
                     val factory = runCatching { AgentFactory.get() }.getOrNull() ?: return@launch
-                    fileProtocol = runCatching {
-                        factory.protocolFor(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
-                    }.getOrNull()
-                    fileModelSupport = runCatching {
-                        factory.declaredFileSupport(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
-                    }.getOrNull()
+                    fileHints = readFileDeliveryHints(factory)
                 }
             }
         }
@@ -1385,6 +1410,47 @@ private fun ShareConversation(
 }
 
 /**
+ * Содержимое файла не уйдёт в запрос: недоступно ([problem]) либо провод не
+ * увозит его байты (формат вне матрицы FileWire — байты вырежет маппер и
+ * допишет заметку). Один гейт для панели и описания запроса — чтобы обещания
+ * UI и текст модели не расходились.
+ */
+internal fun fileContentSkipped(
+    file: SharedFile?,
+    protocol: ModelProtocol?,
+    problem: SharedFileUnavailable?,
+): Boolean = problem != null ||
+    (file != null && file.part != null && protocol != null && !protocol.supportsFileMime(file.mimeType))
+
+/**
+ * Advisory каталога моделей — только для файлов, которые реально уедут
+ * байтами: «может не поддерживать» не должно звучать рядом с заметкой
+ * недоставки «содержимое не передано».
+ */
+internal fun fileModelAdvisory(
+    file: SharedFile?,
+    protocol: ModelProtocol?,
+    problem: SharedFileUnavailable?,
+    support: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
+): ru.outsideproarts.oassist.core.provider.ModelFileAdvisory? =
+    if (fileContentSkipped(file, protocol, problem) || file?.part == null) {
+        null
+    } else {
+        support.fileAdvisory(file.mimeType)
+    }
+
+/**
+ * Advisory каталога моделей для списка изображений-вложений хода (путь
+ * `ImagePart` в Share): одна категория IMAGE на весь список. Изображения
+ * уезжают на любом проводе — предупреждение никогда их не режет.
+ */
+internal fun imagesModelAdvisory(
+    imageCount: Int,
+    support: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
+): ru.outsideproarts.oassist.core.provider.ModelFileAdvisory? =
+    if (imageCount == 0) null else support.imagesAdvisory()
+
+/**
  * Строка предупреждения о недоставке содержимого файла до отправки; null —
  * содержимое уйдёт. Текстовые файлы уходят в контекст на любом протоколе;
  * байтами — только при поддержке MIME проводом и в его лимитах. Протокол
@@ -1466,6 +1532,15 @@ private fun ShareReceivedPanel(
                     OAssistImageThumbnail(base64 = base64, contentDescription = imageDesc)
                 }
             }
+            // Изображения уходят на любом проводе, но модель может их не заявлять
+            // по каталогу — честное предупреждение (advisory, не блокировка).
+            if (imagesModelAdvisory(payload.imageUris.size, fileModelSupport) != null) {
+                Text(
+                    text = stringResource(R.string.share_file_model_image_advisory),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
         }
         if (payload.otherUris.isNotEmpty()) {
             Text(
@@ -1486,16 +1561,11 @@ private fun ShareReceivedPanel(
                 // До отправки — честно о недоставке: недоступное содержимое
                 // (лимит, сбой чтения), формат вне возможностей модели либо
                 // advisory каталога моделей (содержимое уйдёт, но модель может
-                // его не поддерживать).
+                // его не поддерживать). Один гейт с описанием запроса
+                // (fileContentSkipped/fileModelAdvisory) — панель не врёт.
                 val problem = fileProblems.getOrNull(index)
-                val skipsDelivery = problem != null ||
-                    (file != null && file.part != null && fileProtocol != null &&
-                        !fileProtocol.supportsFileMime(file.mimeType))
-                val advice = if (!skipsDelivery && file?.part != null) {
-                    fileModelSupport.fileAdvisory(file.mimeType)
-                } else {
-                    null
-                }
+                val skipsDelivery = fileContentSkipped(file, fileProtocol, problem)
+                val advice = fileModelAdvisory(file, fileProtocol, problem, fileModelSupport)
                 val warning = fileDeliveryWarning(file, fileProtocol, problem, advice)
                 if (warning != null) {
                     Text(

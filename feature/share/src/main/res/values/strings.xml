@@ -26,6 +26,7 @@
     <string name="share_prompt_file_too_many">Файл: %1$s — не передан (превышен лимит числа файлов: %2$d)\n</string>
     <string name="share_prompt_file_unreadable">Файл: %1$s — содержимое не передано (не удалось прочитать файл)\n</string>
     <string name="share_prompt_file_model_advisory">Файл: %1$s — содержимое отправлено; по данным каталога моделей выбранная модель может не поддерживать этот формат\n</string>
+    <string name="share_prompt_images_model_advisory">Изображения — отправлены; по данным каталога моделей выбранная модель может не поддерживать изображения\n</string>
     <string name="share_file_skip_too_large">Содержимое не будет отправлено: превышен лимит размера файла</string>
     <string name="share_file_skip_total_limit">Содержимое не будет отправлено: превышен суммарный лимит вложений</string>
     <string name="share_file_skip_too_many">Содержимое не будет отправлено: превышен лимит числа файлов</string>
