@@ -59,3 +59,25 @@ fun Throwable.isEarlyRetryable(): Boolean = when (val err = ProviderError.from(t
         err.statusCode == 408 || err.statusCode == 429
     else -> false
 }
+
+/**
+ * Отказ «тело запроса слишком большое»: HTTP 413 либо маркеры размера в теле
+ * ответа (Gemini: «Request payload size exceeds the limit», Anthropic:
+ * `request_too_large` и т.п.). Маркеры узкие (про размер/байты), чтобы не
+ * маскировать другие отказы — например, превышение лимита запросов.
+ * Сигнал для повтора запроса без вложений (см. AgentLoop).
+ */
+fun Throwable.isPayloadTooLarge(): Boolean {
+    val err = runCatching { ProviderError.from(this) }.getOrNull() ?: return false
+    if (err.status == 413) return true
+    val text = (err.raw ?: err.message).orEmpty().lowercase()
+    return PAYLOAD_TOO_LARGE_MARKERS.any { it in text }
+}
+
+private val PAYLOAD_TOO_LARGE_MARKERS = listOf(
+    "payload too large", "request too large", "entity too large", "body too large",
+    "payload_too_large", "request_too_large", "entity_too_large", "body_too_large",
+    "payload size", "request size", "body size", "content length",
+    "maximum size", "max size", "size limit", "too large", "слишком большой",
+    "превышает допустимый размер", "превышен лимит размера",
+)

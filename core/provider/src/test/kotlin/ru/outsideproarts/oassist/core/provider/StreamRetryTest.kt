@@ -29,6 +29,20 @@ class StreamRetryTest {
     }
 
     @Test
+    fun payloadTooLargeIsRecognizedByStatusAndBodyMarkers() {
+        // 413 — статус «тело слишком большое» у всех проводов.
+        assertTrue(ProviderError.Http(413, "anything").isPayloadTooLarge())
+        // Маркеры тела ответа (Gemini, Anthropic и агрегаторы).
+        assertTrue(ProviderError.Http(400, "Request payload size exceeds the limit: 20971520 bytes").isPayloadTooLarge())
+        assertTrue(ProviderError.Http(400, "request_too_large").isPayloadTooLarge())
+        assertTrue(ProviderError.Http(400, "Превышен лимит размера запроса").isPayloadTooLarge())
+        // Прочие отказы не маскируются под размер: им нужен другой ход.
+        assertFalse(ProviderError.Http(429, "rate limit exceeded").isPayloadTooLarge())
+        assertFalse(ProviderError.Http(400, "invalid model").isPayloadTooLarge())
+        assertFalse(ProviderError.Http(401, "unauthorized").isPayloadTooLarge())
+    }
+
+    @Test
     fun earlyHttp503_retries() = runTest {
         var resubscribes = 0
         val first: Flow<ChatChunk> = flow { throw ProviderError.Http(503, "busy") }

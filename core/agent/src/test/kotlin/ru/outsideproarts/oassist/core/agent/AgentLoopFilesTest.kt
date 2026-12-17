@@ -1,6 +1,7 @@
 package ru.outsideproarts.oassist.core.agent
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
@@ -110,5 +111,65 @@ class AgentLoopFilesTest {
         // и закреплённый референс.
         val sent = client.seenMessages.single()
         assertEquals(2, sent.count { it.files.isNotEmpty() })
+    }
+
+    /** Провайдер отклоняет запрос с файлами как слишком большой; без файлов отвечает. */
+    private class SizeLimitedClient : ModelClient {
+        val seenMessages = mutableListOf<List<ChatMessage>>()
+        override suspend fun fetchModels(): List<ModelInfo> = emptyList()
+        override fun chatCompletionStream(
+            modelId: String,
+            messages: List<ChatMessage>,
+            tools: List<ToolSchemaDto>,
+            reasoningEnabled: Boolean,
+        ): Flow<ChatChunk> {
+            seenMessages.add(messages)
+            return if (messages.any { it.files.isNotEmpty() }) {
+                flow { throw ru.outsideproarts.oassist.core.provider.ProviderError.Http(413, "Request too large") }
+            } else {
+                flowOf(ChatChunk.Content("без вложений"), ChatChunk.Finish("stop"))
+            }
+        }
+    }
+
+    @Test
+    fun sizeRejectionRetriesOnceWithoutAttachmentsAndNotesIt() = runTest {
+        val client = SizeLimitedClient()
+        val chunks = AgentLoop(client)
+            .stream("m", null, emptyList(), "вопрос", files = listOf(filePart("doc.pdf", 10)))
+            .toList()
+
+        // Ход завершается ответом второго запроса, а не ошибкой.
+        assertEquals(listOf("без вложений", "stop"), chunks.map { (it as? ChatChunk.Content)?.delta ?: (it as? ChatChunk.Finish)?.reason })
+        // Повтор — тот же запрос, но без файлов и с честной заметкой.
+        assertEquals(2, client.seenMessages.size)
+        val retry = client.seenMessages[1]
+        assertTrue(retry.none { it.files.isNotEmpty() })
+        assertTrue(retry.any { it.content.contains(FILE_REJECTED_NOTE.trim()) })
+    }
+
+    @Test
+    fun nonSizeFailureDoesNotDropAttachments() = runTest {
+        val client = object : ModelClient {
+            val seenMessages = mutableListOf<List<ChatMessage>>()
+            override suspend fun fetchModels(): List<ModelInfo> = emptyList()
+            override fun chatCompletionStream(
+                modelId: String,
+                messages: List<ChatMessage>,
+                tools: List<ToolSchemaDto>,
+                reasoningEnabled: Boolean,
+            ): Flow<ChatChunk> {
+                seenMessages.add(messages)
+                return flow { throw ru.outsideproarts.oassist.core.provider.ProviderError.Http(401, "unauthorized") }
+            }
+        }
+
+        val failure = runCatching {
+            AgentLoop(client).stream("m", null, emptyList(), "вопрос", files = listOf(filePart("doc.pdf", 10))).toList()
+        }.exceptionOrNull()
+
+        // Отказ не по размеру — вложения не снимаются и повтора нет.
+        assertTrue(failure is ru.outsideproarts.oassist.core.provider.ProviderError.Http)
+        assertEquals(1, client.seenMessages.size)
     }
 }

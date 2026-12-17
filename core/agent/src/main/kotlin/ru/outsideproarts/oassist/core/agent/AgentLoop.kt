@@ -242,7 +242,16 @@ class AgentLoop(
                     tools = tools,
                     reasoningEnabled = reasoningEnabled,
                 )
-            }).flowOn(DiagnosticContext(diagnosticOperation, secrets = diagnosticSecrets())).collect { chunk ->
+            }).retryWithoutAttachments(roundMessages) { stripped ->
+                // Провайдер отклонил тело с вложениями как слишком большое:
+                // повтор без файлов (с заметкой) завершает ход ответом.
+                modelClient.chatCompletionStream(
+                    modelId = modelId,
+                    messages = stripped,
+                    tools = tools,
+                    reasoningEnabled = reasoningEnabled,
+                )
+            }.flowOn(DiagnosticContext(diagnosticOperation, secrets = diagnosticSecrets())).collect { chunk ->
                 when (chunk) {
                     is ChatChunk.Content -> contentSb.append(chunk.delta)
                     // Мысли — live (UI показывает процесс размышления), без буферизации.
