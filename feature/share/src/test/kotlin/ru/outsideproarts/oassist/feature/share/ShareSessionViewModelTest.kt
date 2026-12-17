@@ -798,20 +798,123 @@ class ShareSessionViewModelTest {
             // Legacy-файл без причины — как нечитаемый, сборка запроса не падает.
             SharedFile("gone.dat", "application/octet-stream"),
         )
-        val desc = buildShareAsk(SharePayload(null, emptyList(), emptyList()), "вопрос", templates, emptyList(), files)
-            .contentDesc
-        assertTrue(desc.contains("Большой: big.mp4 (video/mpeg) (4)"))
-        assertTrue(desc.contains("Суммарно: sum.pdf (application/pdf) (8)"))
-        assertTrue(desc.contains("Лишний: extra.bin (application/octet-stream) (4)"))
+        val desc = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            files,
+            protocol = ModelProtocol.OPENAI_COMPLETIONS,
+        ).contentDesc
+        // Числа в заметках — настоящие лимиты провода (OpenAI: 50 МБ на файл
+        // и суммарно), а не выдуманные капы приложения.
+        assertTrue(desc.contains("Большой: big.mp4 (video/mpeg) (50)"))
+        assertTrue(desc.contains("Суммарно: sum.pdf (application/pdf) (50)"))
+        assertTrue(desc.contains("Лишний: extra.bin (application/octet-stream) (10)"))
         assertTrue(desc.contains("Нечитаемый: bad.bin (application/octet-stream)"))
         assertTrue(desc.contains("Нечитаемый: gone.dat (application/octet-stream)"))
     }
 
+    @Test fun filesBeyondProtocolLimitsAreNotedAndNotAttached() {
+        val templates = SharePromptTemplates(
+            text = "Текст: %1\$s\n",
+            image = "Изображение: %1\$s\n",
+            file = "Файл: %1\$s\n",
+            fileText = "Файл %1\$s:\n%2\$s\n",
+            fileTooLarge = "Большой: %1\$s (%2\$d)\n",
+            fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
+            fileTooMany = "Лишний: %1\$s (%2\$d)\n",
+            fileUnreadable = "Нечитаемый: %1\$s\n",
+        )
+        val mb = 1024 * 1024L
+        fun file(name: String, mime: String, bytes: Long) = SharedFile(
+            name,
+            mime,
+            part = FilePart(name, mime, filePath = "/tmp/$name", sizeBytes = bytes),
+        )
+        val files = listOf(
+            file("ok.pdf", "application/pdf", 10 * mb),
+            // PDF больше лимита провода (32 МБ у Anthropic) — не уходит.
+            file("huge.pdf", "application/pdf", 40 * mb),
+            file("second.pdf", "application/pdf", 10 * mb),
+        )
+
+        val ask = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            files,
+            protocol = ModelProtocol.ANTHROPIC_MESSAGES,
+        )
+        // В запрос уходят только файлы в лимитах; большой получает заметку.
+        assertEquals(listOf("ok.pdf", "second.pdf"), ask.files.map { it.name })
+        assertTrue(ask.contentDesc.contains("Большой: huge.pdf (application/pdf) (32)"))
+
+        // Суммарный бюджет: 4×32 МБ упираются в лимит вложений (Anthropic: 120 МБ).
+        // Невлезший файл бюджет не тратит, поэтому мелкий следом доезжает.
+        val budget = listOf(
+            file("a.pdf", "application/pdf", 32 * mb),
+            file("b.pdf", "application/pdf", 32 * mb),
+            file("c.pdf", "application/pdf", 32 * mb),
+            file("d.pdf", "application/pdf", 32 * mb),
+            file("e.pdf", "application/pdf", 8 * mb),
+        )
+        assertEquals(
+            listOf(null, null, null, SharedFileUnavailable.TOTAL_LIMIT, null),
+            sharedFileProblems(budget, ModelProtocol.ANTHROPIC_MESSAGES),
+        )
+    }
+
+    @Test fun budgetCountsOnlyDeliveredBytesAndUnknownProtocolClaimsNothing() {
+        val mb = 1024 * 1024L
+        fun file(name: String, mime: String, bytes: Long) = SharedFile(
+            name,
+            mime,
+            part = FilePart(name, mime, filePath = "/tmp/$name", sizeBytes = bytes),
+        )
+        // OpenAI: 25 МБ аудио + PDF 30 МБ вместе упираются в суммарные 50 МБ;
+        // невлезший PDF бюджет не тратит, и мелкий следом уходит.
+        val files = listOf(
+            file("voice.mp3", "audio/mpeg", 25 * mb),
+            file("doc.pdf", "application/pdf", 30 * mb),
+            file("more.pdf", "application/pdf", 5 * mb),
+        )
+        assertEquals(
+            listOf(null, SharedFileUnavailable.TOTAL_LIMIT, null),
+            sharedFileProblems(files, ModelProtocol.OPENAI_COMPLETIONS),
+        )
+        // Протокол неизвестен — размеры не утверждаем: уходят все три файла.
+        assertEquals(listOf(null, null, null), sharedFileProblems(files, null))
+
+        // Формат вне провода — забота маппера (заметка там), бюджет он не тратит.
+        val mixed = listOf(file("clip.mp4", "video/mp4", 40 * mb), file("doc.pdf", "application/pdf", 30 * mb))
+        assertEquals(listOf(null, null), sharedFileProblems(mixed, ModelProtocol.OPENAI_COMPLETIONS))
+    }
+
     @Test fun fileDeliveryWarningCoversSkipReasonsAndModelSupport() {
         val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
+        // Видео: OpenAI-провод его не принимает — своя честная причина,
+        // отличающаяся от «модель не поддерживает формат».
+        assertEquals(
+            R.string.share_file_skip_video_unsupported,
+            fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS),
+        )
+        // Аудио в Anthropic — та же честность про интерфейс провайдера.
+        assertEquals(
+            R.string.share_file_skip_audio_unsupported,
+            fileDeliveryWarning(
+                SharedFile("note.mp3", "audio/mpeg", part = FilePart("note.mp3", "audio/mpeg", "AAAA")),
+                ModelProtocol.ANTHROPIC_MESSAGES,
+            ),
+        )
+        // Прочий формат вне матрицы — про поддержку моделью.
         assertEquals(
             R.string.share_file_skip_unsupported_model,
-            fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS),
+            fileDeliveryWarning(
+                SharedFile("arc.zip", "application/zip", part = FilePart("arc.zip", "application/zip", "AAAA")),
+                ModelProtocol.GEMINI_GENERATE,
+            ),
         )
         assertNull(fileDeliveryWarning(video, ModelProtocol.GEMINI_GENERATE))
         // Протокол неизвестен — недоставку не утверждаем.
@@ -831,6 +934,12 @@ class ShareSessionViewModelTest {
         assertEquals(
             R.string.share_file_skip_unreadable,
             fileDeliveryWarning(SharedFile("c", "application/pdf", unavailable = SharedFileUnavailable.UNREADABLE), null),
+        )
+        // Динамическая причина из лимитов протокола — та же строка, что и у факта загрузки.
+        val big = SharedFile("big.pdf", "application/pdf", part = FilePart("big.pdf", "application/pdf", filePath = "/tmp/b", sizeBytes = 40L * 1024 * 1024))
+        assertEquals(
+            R.string.share_file_skip_too_large,
+            fileDeliveryWarning(big, ModelProtocol.ANTHROPIC_MESSAGES, sharedFileProblems(listOf(big), ModelProtocol.ANTHROPIC_MESSAGES).single()),
         )
         // Текстовый файл уезжает контекстом запроса на любом протоколе.
         assertNull(fileDeliveryWarning(SharedFile("n.txt", "text/plain", text = "x"), ModelProtocol.ANTHROPIC_MESSAGES))

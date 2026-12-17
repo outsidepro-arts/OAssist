@@ -181,9 +181,11 @@ class SharePayloadContentProviderTest {
         val provider = FailingStreamProvider()
         try {
             val resolver = ContentResolver.wrap(provider)
+            val stagingDir = java.nio.file.Files.createTempDirectory("share-staging").toFile()
             val files = loadShareFiles(
                 resolver,
                 listOf(Uri.parse("content://share-test/broken"), Uri.parse("content://share-test/ok")),
+                stagingDir,
             )
             assertEquals(2, files.size)
             assertNull(files[0].text)
@@ -191,7 +193,9 @@ class SharePayloadContentProviderTest {
             assertEquals(SharedFileUnavailable.UNREADABLE, files[0].unavailable)
             assertEquals("application/pdf", files[0].mimeType)
             assertEquals("application/pdf", files[1].mimeType)
-            assertEquals("JVBERg==", files[1].part?.dataBase64)
+            // Байты уходят файлом на диске (staging-копия), не base64-строкой.
+            assertEquals("%PDF", files[1].part?.filePath?.let { File(it).readBytes() }?.toString(Charsets.UTF_8))
+            assertEquals(4, files[1].part?.byteSize)
             assertNull(files[1].unavailable)
         } finally {
             provider.close()
