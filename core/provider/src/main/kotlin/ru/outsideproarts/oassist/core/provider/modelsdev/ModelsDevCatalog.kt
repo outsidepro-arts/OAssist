@@ -3,6 +3,7 @@ package ru.outsideproarts.oassist.core.provider.modelsdev
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
 import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,11 +35,11 @@ class ModelsDevCatalog(
     private var index: ModelsDevIndexSnapshot? = null
 
     /**
-     * Ключи провайдеров, отсутствовавшие в последнем успешно полученном
-     * каталоге: повторные lookup не ходят в сеть и не подавляют обновление
-     * других срезов. Очищается при каждой свежей загрузке api.json.
+     * Ключи провайдеров, отсутствовавшие в каталоге: повторные lookup не ходят
+     * в сеть и не подавляют обновление других срезов. Ключ → момент проверки:
+     * после TTL отсутствие перепроверяется (провайдер мог появиться).
      */
-    private val missingKeys = mutableSetOf<String>()
+    private val missingKeys = mutableMapOf<String, Long>()
     private var rootCache: Pair<Long, JsonObject>? = null
     private val mutex = Mutex()
     private var lastFailureAtMs: Long? = null
@@ -64,8 +65,8 @@ class ModelsDevCatalog(
     /**
      * Запись каталога для произвольного профиля (эндпоинт + id модели) —
      * advisory для «Своего провайдера» и прямых провайдеров. Цепочка точности:
-     * 1. хост эндпоинта → провайдер каталога (его поле `api` либо известные
-     *    хосты прямых API) → точное имя модели в его срезе;
+     * 1. хост эндпоинта → провайдер каталога (известные хосты прямых API, затем
+     *    его поле `api`) → имя модели в его срезе;
      * 2. `vendor/name` → срез `vendor`, имя `name`;
      * 3. bare-имя → согласованный факт по всем срезам каталога.
      * Сопоставление имён — без учёта регистра (срезы различают регистр id).
@@ -109,10 +110,14 @@ class ModelsDevCatalog(
             memory[providerKey] = cached
             return@withLock cached
         }
-        // Ключа не было в последнем успешно полученном каталоге: без сети и без
-        // backoff — отсутствие ключа не сбой и не должно подавлять обновление
-        // других срезов и индекса (см. fetchRoot).
-        if (providerKey in missingKeys) return@withLock cached?.also { memory[providerKey] = it }
+        // Ключа нет в каталоге: без сети и без backoff — отсутствие ключа не
+        // сбой и не должно подавлять обновление других срезов и индекса.
+        // После TTL отсутствие перепроверяется заново.
+        val missingAt = missingKeys[providerKey]
+        if (missingAt != null) {
+            if (now() - missingAt < TTL_MS) return@withLock cached?.also { memory[providerKey] = it }
+            missingKeys.remove(providerKey)
+        }
         val failedAt = lastFailureAtMs
         if (failedAt != null && now() - failedAt < FAILURE_BACKOFF_MS) {
             return@withLock cached?.also { memory[providerKey] = it }
@@ -125,7 +130,7 @@ class ModelsDevCatalog(
         }
         val slice = extractSlice(root, providerKey)
         if (slice == null) {
-            missingKeys += providerKey
+            missingKeys[providerKey] = now()
             return@withLock cached?.also { memory[providerKey] = it }
         }
         // Тот же корень api.json — обновляем и глобальный индекс, если он протух.
@@ -145,15 +150,24 @@ class ModelsDevCatalog(
     /**
      * Свежий корень `api.json`: короткий кэш тела гасит повторные скачивания
      * внутри одного lookup (срез и индекс строятся из одного fetch). null —
-     * сетевой сбой либо кривое тело: оба случая «каталог недоступен» (stale
-     * остаётся), а не «провайдера нет».
+     * сетевой сбой, не-2xx, кривое или пустое тело: все случаи «каталог
+     * недоступен» (stale остаётся), а не «провайдера нет».
      */
     private suspend fun fetchRoot(): JsonObject? {
-        rootCache?.let { (at, root) -> if (now() - at < BODY_CACHE_MS) return root }
+        rootCache?.let { (at, root) ->
+            if (now() - at < BODY_CACHE_MS) return root
+            rootCache = null // протухший кэш не удерживает дерево api.json в памяти
+        }
         val body = withTimeoutOrNull(FETCH_TIMEOUT_MS) {
-            runCatching { http.get(API_URL).bodyAsText() }.getOrNull()
-        } ?: return null
+            runCatching {
+                val response = http.get(API_URL)
+                response.bodyAsText().takeIf { response.status.isSuccess() }
+            }.getOrNull()
+        }?.takeIf { it.isNotBlank() } ?: return null
         val root = runCatching { ProviderJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+        // Пустой объект (ни одного провайдера) — не каталог: не подменяем
+        // непустой stale «свежими» пустыми данными.
+        if (root.values.none { it is JsonObject }) return null
         rootCache = now() to root
         // Свежий каталог — отсутствие ключей проверяем заново.
         missingKeys.clear()
@@ -231,7 +245,9 @@ class ModelsDevCatalog(
         }
 
         private fun extractSlice(root: JsonObject, providerKey: String): CatalogSlice? {
-            val provider = root[providerKey] as? JsonObject ?: return null
+            // Ключи каталога сравниваются без учёта регистра — как и в lookup.
+            val provider = root.entries.firstOrNull { it.key.equals(providerKey, ignoreCase = true) }
+                ?.value as? JsonObject ?: return null
             val models = provider["models"] as? JsonObject ?: return null
             val npm = mutableMapOf<String, String>()
             val names = mutableMapOf<String, String>()

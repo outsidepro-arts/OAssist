@@ -295,7 +295,13 @@ class ModelsDevCatalogTest {
           "third": {
             "models": {
               "clash": {"attachment": false, "modalities": {"input": ["text"]}},
-              "lonely": {"attachment": true, "modalities": {"input": ["text", "video"]}}
+              "lonely": {"attachment": true, "modalities": {"input": ["text", "video"]}},
+              "Twin": {"attachment": true, "modalities": {"input": ["text"]}},
+              "twin": {"attachment": false, "modalities": {"input": ["text"]}},
+              "Same": {"attachment": true, "modalities": {"input": ["text"]}},
+              "same": {"attachment": true, "modalities": {"input": ["text"]}},
+              "Mix": {"name": "Mix"},
+              "mix": {"attachment": true, "modalities": {"input": ["text", "video"]}}
             }
           }
         }
@@ -320,11 +326,13 @@ class ModelsDevCatalogTest {
         )
         // Идентификаторы нормализуются к нижнему регистру.
         assertEquals(setOf("text"), index.supportByModelId["beam-1.0-501b-a23b"]?.inputModalities)
-        // Расходящиеся срезы — конфликт, записи нет; запись без фактов — записи
-        // нет; тёзка с данными из другого среза (third.lonely) — консенсус её
+        // Расходящиеся срезы (clash) и тёзки одного среза с разными фактами
+        // (twin) — конфликт, записи нет; запись без фактов — записи нет;
+        // тёзка с данными из другого среза (third.lonely) — консенсус её
         // включает: стоп-правило шага 1/2, а не консенсуса, ограждает тёзками.
-        assertEquals(setOf("clash"), index.conflictedModelIds)
+        assertEquals(setOf("clash", "twin"), index.conflictedModelIds)
         assertNull(index.supportByModelId["clash"])
+        assertNull(index.supportByModelId["twin"])
         assertEquals(
             ModelFileSupport(attachment = true, inputModalities = setOf("text", "video")),
             index.supportByModelId["lonely"],
@@ -439,8 +447,68 @@ class ModelsDevCatalogTest {
     }
 
     @Test
+    fun fileSupportFor_sliceNamesakesOneFactOrSilence() = runBlocking {
+        val engine = MockEngine {
+            respond(lookupFixture, status = HttpStatusCode.OK, headers = headersOf("Content-Type", "application/json"))
+        }
+        val catalog = ModelsDevCatalog(HttpClient(engine), FakeCache(), now = { 1_000_000L })
+
+        // Тёзки одного среза (ключи разных регистров) с разными фактами —
+        // молчим, как и конфликт срезов; одинаковые — факт.
+        assertNull(catalog.fileSupportFor("third", "twin"))
+        assertEquals(setOf("text"), catalog.fileSupportFor("third", "Same")?.inputModalities)
+        // Запись без фактов не участвует: отвечает тёзка с данными (согласовано
+        // с extractIndex, где записи без фактов не создаются).
+        assertEquals(setOf("text", "video"), catalog.fileSupportFor("third", "MIX")?.inputModalities)
+    }
+
+    @Test
+    fun missingKeyIsRecheckedAfterTtl() = runBlocking {
+        var time = 1_000_000L
+        var requests = 0
+        val engine = MockEngine {
+            requests += 1
+            respond(lookupFixture, status = HttpStatusCode.OK, headers = headersOf("Content-Type", "application/json"))
+        }
+        val catalog = ModelsDevCatalog(HttpClient(engine), FakeCache(), now = { time })
+
+        // Отсутствие ключа — одна проверка; сразу повторно — без сети.
+        assertNull(catalog.snapshotFor("no-such-provider"))
+        assertNull(catalog.snapshotFor("no-such-provider"))
+        assertEquals(1, requests)
+
+        // После TTL отсутствие перепроверяется: провайдер мог появиться.
+        time += ModelsDevCatalog.TTL_MS
+        assertNull(catalog.snapshotFor("no-such-provider"))
+        assertEquals(2, requests)
+    }
+
+    @Test
+    fun httpErrorOrEmptyBodyKeepsStaleIndex() = runBlocking {
+        for (body in listOf("""{"error":"oops"}""", "{}")) {
+            val stale = ModelsDevIndexSnapshot(
+                updatedAtEpochMs = 0L,
+                providerKeyByHost = mapOf("api.vendor.example" to "vendor"),
+                supportByModelId = mapOf("doc-model" to ModelFileSupport(true, setOf("text"))),
+            )
+            val engine = MockEngine {
+                respond(body, status = HttpStatusCode.InternalServerError, headers = headersOf("Content-Type", "application/json"))
+            }
+            val cache = FakeCache(index = stale)
+            val catalog = ModelsDevCatalog(HttpClient(engine), cache, now = { ModelsDevCatalog.TTL_MS + 1_000L })
+
+            // Ошибка шлюза с JSON-телом и пустой каталог — не «свежие данные»:
+            // stale-индекс жив, пустой не записан.
+            assertEquals(
+                setOf("text"),
+                catalog.fileSupportForEndpoint("https://api.vendor.example/v1", "doc-model")?.inputModalities,
+            )
+            assertEquals(0, cache.indexWrites)
+        }
+    }
+    @Test
     fun indexSnapshot_brokenBodyKeepsStaleIndex() = runBlocking {
-        val stale = ModelsDevIndexSnapshot(
+        val staleHtml = ModelsDevIndexSnapshot(
             updatedAtEpochMs = 0L,
             providerKeyByHost = mapOf("api.vendor.example" to "vendor"),
             supportByModelId = mapOf("doc-model" to ModelFileSupport(true, setOf("text"))),
@@ -450,7 +518,7 @@ class ModelsDevCatalogTest {
             requests += 1
             respond("<html>oops</html>", status = HttpStatusCode.OK, headers = headersOf("Content-Type", "text/html"))
         }
-        val cache = FakeCache(index = stale)
+        val cache = FakeCache(index = staleHtml)
         val catalog = ModelsDevCatalog(HttpClient(engine), cache, now = { ModelsDevCatalog.TTL_MS + 1_000L })
 
         // Кривое тело с HTTP 200 — не «свежий пустой индекс», а сбой: stale жив.
