@@ -106,13 +106,14 @@ class ModelsDevCatalog(
         /**
          * Чистое извлечение среза провайдера из тела `api.json`:
          * `.<providerKey>.models.<id>.provider.npm`, `.name`, `.attachment` и
-         * `.modalities.input`. Кривой JSON и кривые типы полей — данные
-         * молча пропускаются («нет данных»), весь срез не рушится; не-объект
-         * на корне/провайдере — null.
+         * `.modalities.input`. Кривой JSON и кривые типы узлов/полей — данные
+         * молча пропускаются («нет данных»), исключения не выходят: каталог
+         * не должен блокировать маршрутизацию протокола и запросы.
          */
         internal fun extractSlice(body: String, providerKey: String): CatalogSlice? {
             val root = runCatching { ProviderJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
-            val models = root[providerKey]?.jsonObject?.get("models")?.jsonObject ?: return null
+            val provider = root[providerKey] as? JsonObject ?: return null
+            val models = provider["models"] as? JsonObject ?: return null
             val npm = mutableMapOf<String, String>()
             val names = mutableMapOf<String, String>()
             val attachment = mutableMapOf<String, Boolean>()

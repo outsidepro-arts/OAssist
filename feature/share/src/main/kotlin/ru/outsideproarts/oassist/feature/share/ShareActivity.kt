@@ -659,9 +659,11 @@ internal fun shareAskOf(
 
 /**
  * Подсказки о доставке файлов для UI: проводной протокол и заявленная моделью
- * поддержка входа (каталог models.dev). Пара читается и обновляется одним
+ * поддержка входа (каталог models.dev). Состояние обновляется одним
  * снапшотом — панель не должна мельком видеть протокол от одной модели и
- * advisory от другой.
+ * advisory от другой. Граница: чтения фабрики ([readFileDeliveryHints])
+ * отдельные, при смене модели между ними возможна мгновенная смесь — влияет
+ * только на текст предупреждения, не на доставку.
  */
 private data class FileDeliveryHints(
     val protocol: ModelProtocol?,
@@ -1473,7 +1475,9 @@ internal fun fileDeliveryWarning(
     SharedFileUnavailable.UNREADABLE -> R.string.share_file_skip_unreadable
     null -> when {
         file == null -> null
-        file.part != null && protocol != null && !protocol.supportsFileMime(file.mimeType) -> when {
+        // Формат вне матрицы провода — та же недоставка, что у fileContentSkipped
+        // (общий гейт с описанием запроса и панелью).
+        fileContentSkipped(file, protocol, problem) -> when {
             isVideoMime(file.mimeType) -> R.string.share_file_skip_video_unsupported
             isAudioMime(file.mimeType) -> R.string.share_file_skip_audio_unsupported
             else -> R.string.share_file_skip_unsupported_model

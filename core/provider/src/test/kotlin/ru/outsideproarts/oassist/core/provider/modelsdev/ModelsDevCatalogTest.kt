@@ -124,6 +124,11 @@ class ModelsDevCatalogTest {
     fun extractSlice_badJson_returnsNull() {
         assertNull(ModelsDevCatalog.extractSlice("<html>oops</html>", "opencode"))
         assertNull(ModelsDevCatalog.extractSlice(fixture, "unknown-provider"))
+        // Кривые узлы провайдера/моделей — null без исключения: каталог не
+        // должен рушить маршрутизацию протокола и запросы.
+        assertNull(ModelsDevCatalog.extractSlice("""{"opencode": "oops"}""", "opencode"))
+        assertNull(ModelsDevCatalog.extractSlice("""{"opencode": {"models": 42}}""", "opencode"))
+        assertNull(ModelsDevCatalog.extractSlice("""{"opencode": {"models": "oops"}}""", "opencode"))
     }
 
     @Test
