@@ -154,6 +154,7 @@ class ShareSessionViewModelTest {
             fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
         )
         val regenerated = shareAskOf(SharePayload(null, emptyList(), emptyList()), templates, emptyList(), vm.turns.single().turn)
         assertEquals(listOf(turnFile), regenerated.files)
@@ -761,6 +762,7 @@ class ShareSessionViewModelTest {
             fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
         )
         val payload = SharePayload("shared text", emptyList(), emptyList())
         val textFile = SharedFile("notes.txt", "text/plain", text = "общий текст")
@@ -789,6 +791,7 @@ class ShareSessionViewModelTest {
             fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
         )
         val files = listOf(
             SharedFile("big.mp4", "video/mpeg", unavailable = SharedFileUnavailable.TOO_LARGE),
@@ -825,6 +828,7 @@ class ShareSessionViewModelTest {
             fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
         )
         val mb = 1024 * 1024L
         fun file(name: String, mime: String, bytes: Long) = SharedFile(
@@ -944,6 +948,99 @@ class ShareSessionViewModelTest {
         )
         // Текстовый файл уезжает контекстом запроса на любом протоколе.
         assertNull(fileDeliveryWarning(SharedFile("n.txt", "text/plain", text = "x"), ModelProtocol.ANTHROPIC_MESSAGES))
+    }
+
+    @Test fun fileDeliveryWarningAdvisoryFlagsUndeclaredSupportButNeverBlocks() {
+        val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
+        val pdf = SharedFile("doc.pdf", "application/pdf", part = FilePart("doc.pdf", "application/pdf", "AAAA"))
+        val image = SharedFile("pic.png", "image/png", part = FilePart("pic.png", "image/png", "AAAA"))
+        val audio = SharedFile("note.mp3", "audio/mpeg", part = FilePart("note.mp3", "audio/mpeg", "AAAA"))
+        val docx = SharedFile(
+            "spec.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            part = FilePart("spec.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "AAAA"),
+        )
+
+        // Файлы уезжают проводом (Gemini), но модель не заявляет их категории —
+        // advisory-строки вместо спокойного «уйдёт».
+        assertEquals(
+            R.string.share_file_model_video_advisory,
+            fileDeliveryWarning(video, ModelProtocol.GEMINI_GENERATE, advisory = ModelFileAdvisory.VIDEO),
+        )
+        assertEquals(
+            R.string.share_file_model_pdf_advisory,
+            fileDeliveryWarning(pdf, ModelProtocol.GEMINI_GENERATE, advisory = ModelFileAdvisory.PDF),
+        )
+        assertEquals(
+            R.string.share_file_model_image_advisory,
+            fileDeliveryWarning(image, ModelProtocol.GEMINI_GENERATE, advisory = ModelFileAdvisory.IMAGE),
+        )
+        assertEquals(
+            R.string.share_file_model_audio_advisory,
+            fileDeliveryWarning(audio, ModelProtocol.GEMINI_GENERATE, advisory = ModelFileAdvisory.AUDIO),
+        )
+        assertEquals(
+            R.string.share_file_model_file_advisory,
+            fileDeliveryWarning(docx, ModelProtocol.OPENAI_RESPONSES, advisory = ModelFileAdvisory.FILE),
+        )
+        // Заявленная поддержка и отсутствие advisory — никакой строки.
+        assertNull(fileDeliveryWarning(pdf, ModelProtocol.GEMINI_GENERATE))
+        // Недоставка важнее: при problem показывается её причина, не advisory.
+        assertEquals(
+            R.string.share_file_skip_too_large,
+            fileDeliveryWarning(
+                SharedFile("big.mp4", "video/mpeg", unavailable = SharedFileUnavailable.TOO_LARGE),
+                ModelProtocol.GEMINI_GENERATE,
+                advisory = ModelFileAdvisory.VIDEO,
+            ),
+        )
+    }
+
+    @Test fun buildShareAskAdvisoryWarnsInContentButStillAttaches() {
+        val templates = SharePromptTemplates(
+            text = "Текст: %1\$s\n",
+            image = "Изображение: %1\$s\n",
+            file = "Файл: %1\$s\n",
+            fileText = "Файл %1\$s:\n%2\$s\n",
+            fileTooLarge = "Большой: %1\$s (%2\$d)\n",
+            fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
+            fileTooMany = "Лишний: %1\$s (%2\$d)\n",
+            fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
+        )
+        val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
+        val pdf = SharedFile("doc.pdf", "application/pdf", part = FilePart("doc.pdf", "application/pdf", "AAAA"))
+        val textFile = SharedFile("note.txt", "text/plain", text = "привет")
+        // Каталог: модель заявляет текст/изображения/PDF, но не видео.
+        val support = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image", "pdf"))
+
+        val ask = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            listOf(video, pdf, textFile),
+            protocol = ModelProtocol.GEMINI_GENERATE,
+            modelSupport = support,
+        )
+        // Advisory только про видео; PDF и текст описаны обычно. Файлы доставлены.
+        assertTrue(ask.contentDesc.contains("Advisory: clip.mp4 (video/mpeg)"))
+        assertTrue(ask.contentDesc.contains("Файл: doc.pdf (application/pdf)"))
+        assertTrue(ask.contentDesc.contains("Файл note.txt"))
+        assertFalse(ask.contentDesc.contains("Advisory: doc.pdf"))
+        assertFalse(ask.contentDesc.contains("Advisory: note.txt"))
+        assertEquals(listOf("clip.mp4", "doc.pdf"), ask.files.map { it.name })
+
+        // Без данных каталога (или с поддержкой) — описание без предупреждений.
+        val plain = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            listOf(video),
+            protocol = ModelProtocol.GEMINI_GENERATE,
+        )
+        assertFalse(plain.contentDesc.contains("Advisory"))
     }
 
     @Test fun pinOfPastTurnUpdatesMemoryAndStorage_andPinOfCurrentRidesItsRecord() = runTest(dispatcher) {

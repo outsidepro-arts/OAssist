@@ -36,6 +36,13 @@ interface AgentFactory {
     suspend fun protocolFor(mode: AssistMode): ru.outsideproarts.oassist.core.model.ModelProtocol? = null
 
     /**
+     * Заявленная каталогом моделей поддержка входа (модальности/вложения)
+     * моделью режима — advisory для предупреждений UI; доставку не блокирует.
+     * null — каталог модель не знает либо данных нет.
+     */
+    suspend fun declaredFileSupport(mode: AssistMode): ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null
+
+    /**
      * Дефолтный промпт режима (assets/prompts) — предзаполнение и «Восстановить
      * по умолчанию» в экране «Настройки режима». Дефолт — пустой (фейки в тестах).
      */

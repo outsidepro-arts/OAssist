@@ -131,6 +131,13 @@ interface ModelClient {
      */
     suspend fun resolvedProtocol(modelId: String): ModelProtocol? = null
 
+    /**
+     * Заявленная каталогом моделей поддержка входа (модальности/вложения) —
+     * advisory для предупреждений UI и модели; доставку не блокирует.
+     * null — каталог модель не знает либо данных нет. Дефолт — null.
+     */
+    suspend fun declaredFileSupport(modelId: String): ModelFileSupport? = null
+
     /** Стрим ответа на запрос чата.
      *  [reasoningEnabled] — у модели включён флаг «Мышление» (REASONING capability):
      *  Anthropic шлёт `thinking` в запросе, Responses — `reasoning.summary`;

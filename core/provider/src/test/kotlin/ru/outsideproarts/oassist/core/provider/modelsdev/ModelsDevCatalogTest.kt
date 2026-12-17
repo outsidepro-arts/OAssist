@@ -30,8 +30,18 @@ class ModelsDevCatalogTest {
           "opencode": {
             "npm": "@ai-sdk/openai-compatible",
             "models": {
-              "claude-opus-4-8": {"name": "Claude Opus 4.8", "provider": {"npm": "@ai-sdk/anthropic"}},
-              "gpt-5.5": {"name": "GPT-5.5", "provider": {"npm": "@ai-sdk/openai"}},
+              "claude-opus-4-8": {
+                "name": "Claude Opus 4.8",
+                "provider": {"npm": "@ai-sdk/anthropic"},
+                "attachment": true,
+                "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]}
+              },
+              "gpt-5.5": {
+                "name": "GPT-5.5",
+                "provider": {"npm": "@ai-sdk/openai"},
+                "attachment": false,
+                "modalities": {"input": ["text"]}
+              },
               "glm-5.3": {"name": "GLM-5.3"}
             }
           },
@@ -54,13 +64,26 @@ class ModelsDevCatalogTest {
 
     @Test
     fun extractSlice_readsNpmAndNames() {
-        val (npm, names) = ModelsDevCatalog.extractSlice(fixture, "opencode")!!
+        val slice = ModelsDevCatalog.extractSlice(fixture, "opencode")!!
 
-        assertEquals("@ai-sdk/anthropic", npm["claude-opus-4-8"])
-        assertEquals("@ai-sdk/openai", npm["gpt-5.5"])
-        assertEquals(null, npm["glm-5.3"])
-        assertEquals("Claude Opus 4.8", names["claude-opus-4-8"])
-        assertEquals("GLM-5.3", names["glm-5.3"])
+        assertEquals("@ai-sdk/anthropic", slice.npmByModelId["claude-opus-4-8"])
+        assertEquals("@ai-sdk/openai", slice.npmByModelId["gpt-5.5"])
+        assertEquals(null, slice.npmByModelId["glm-5.3"])
+        assertEquals("Claude Opus 4.8", slice.nameByModelId["claude-opus-4-8"])
+        assertEquals("GLM-5.3", slice.nameByModelId["glm-5.3"])
+    }
+
+    @Test
+    fun extractSlice_readsAttachmentAndModalities() {
+        val slice = ModelsDevCatalog.extractSlice(fixture, "opencode")!!
+
+        assertEquals(true, slice.attachmentByModelId["claude-opus-4-8"])
+        assertEquals(false, slice.attachmentByModelId["gpt-5.5"])
+        // Модели без полей каталога не получают записей — «нет данных», не «нет поддержки».
+        assertNull(slice.attachmentByModelId["glm-5.3"])
+        assertEquals(setOf("text", "image", "pdf"), slice.modalitiesByModelId["claude-opus-4-8"])
+        assertEquals(setOf("text"), slice.modalitiesByModelId["gpt-5.5"])
+        assertNull(slice.modalitiesByModelId["glm-5.3"])
     }
 
     @Test
@@ -172,12 +195,47 @@ class ModelsDevCatalogTest {
     }
 
     @Test
+    fun fileSupportFor_declaredSupportOrNullWithoutData() = runBlocking {
+        val engine = MockEngine {
+            respond(fixture, status = HttpStatusCode.OK, headers = headersOf("Content-Type", "application/json"))
+        }
+        val catalog = ModelsDevCatalog(HttpClient(engine), FakeCache(), now = { 1_000_000L })
+
+        val declared = catalog.fileSupportFor("opencode", "claude-opus-4-8")
+        assertEquals(setOf("text", "image", "pdf"), declared?.inputModalities)
+        assertEquals(true, declared?.attachment)
+
+        val textOnly = catalog.fileSupportFor("opencode", "gpt-5.5")
+        assertEquals(setOf("text"), textOnly?.inputModalities)
+        assertEquals(false, textOnly?.attachment)
+
+        // Модель без полей catalog и неизвестные модели — «нет данных», не «нет поддержки».
+        assertNull(catalog.fileSupportFor("opencode", "glm-5.3"))
+        assertNull(catalog.fileSupportFor("opencode", "missing-model"))
+    }
+
+    @Test
+    fun fileCache_readsLegacySnapshotWithoutSupportFields() = runTest {
+        val cache = FileModelsDevCache(tmp.root)
+        tmp.root.resolve("opencode.json")
+            .writeText("""{"updatedAtEpochMs":5,"npmByModelId":{"m1":"@ai-sdk/anthropic"}}""")
+
+        val read = cache.read("opencode")
+
+        assertEquals(mapOf("m1" to "@ai-sdk/anthropic"), read?.npmByModelId)
+        assertTrue(read?.attachmentByModelId.orEmpty().isEmpty())
+        assertTrue(read?.modalitiesByModelId.orEmpty().isEmpty())
+    }
+
+    @Test
     fun fileCache_roundTrips() = runTest {
         val cache = FileModelsDevCache(tmp.root)
         val snapshot = ModelsDevSnapshot(
             updatedAtEpochMs = 42L,
             npmByModelId = mapOf("a" to "@ai-sdk/anthropic"),
             nameByModelId = mapOf("a" to "A"),
+            attachmentByModelId = mapOf("a" to true),
+            modalitiesByModelId = mapOf("a" to setOf("text", "video")),
         )
 
         cache.write("opencode", snapshot)

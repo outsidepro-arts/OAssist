@@ -77,6 +77,7 @@ import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.model.ModelUserInput
 import ru.outsideproarts.oassist.core.model.StoredTurn
 import ru.outsideproarts.oassist.core.provider.ImageCodec
+import ru.outsideproarts.oassist.core.provider.fileAdvisory
 import ru.outsideproarts.oassist.core.provider.fileWireLimits
 import ru.outsideproarts.oassist.core.provider.isAudioMime
 import ru.outsideproarts.oassist.core.provider.isVideoMime
@@ -475,6 +476,7 @@ internal data class SharePromptTemplates(
     val fileTotalLimit: String,
     val fileTooMany: String,
     val fileUnreadable: String,
+    val fileModelAdvisory: String,
 )
 
 /**
@@ -549,7 +551,10 @@ private fun limitsFor(protocol: ModelProtocol?): ru.outsideproarts.oassist.core.
  * восстанавливать исходное описание, а не текущий payload сессии.
  *
  * [protocol] — провод выбранной модели: по нему в запрос уходят только файлы
- * в лимитах, остальное получает заметку с точной причиной.
+ * в лимитах, остальное получает заметку с точной причиной. [modelSupport] —
+ * заявленная моделью поддержка входа (каталог моделей): файл доставляется
+ * в любом случае, но при сомнительной поддержке получает honest-предупреждение
+ * вместо спокойного «Файл: …» (advisory ничего не блокирует).
  */
 internal fun buildShareAsk(
     payload: SharePayload,
@@ -558,6 +563,7 @@ internal fun buildShareAsk(
     images: List<ImagePart>,
     files: List<SharedFile>,
     protocol: ModelProtocol? = null,
+    modelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
 ): ShareAskRequest {
     val problems = sharedFileProblems(files, protocol)
     val limits = limitsFor(protocol)
@@ -569,7 +575,13 @@ internal fun buildShareAsk(
             val problem = problems[index]
             when {
                 file.text != null -> append(String.format(templates.fileText, file.name, file.text))
-                problem == null && file.part != null -> append(String.format(templates.file, label))
+                problem == null && file.part != null -> append(
+                    if (modelSupport.fileAdvisory(file.mimeType) != null) {
+                        String.format(templates.fileModelAdvisory, label)
+                    } else {
+                        String.format(templates.file, label)
+                    },
+                )
                 // Недоступное содержимое — с точной причиной: лимиты и сбой
                 // чтения различаются для модели и для пользователя.
                 else -> append(
@@ -620,6 +632,7 @@ internal fun shareAskOf(
     files: List<SharedFile>,
     turn: ru.outsideproarts.oassist.core.model.StoredTurn,
     protocol: ModelProtocol? = null,
+    modelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
 ): ShareAskRequest {
     val storedContent = turn.modelUserInput?.context.orEmpty()
         .firstOrNull { it.source == ContextSource.SHARED_CONTENT }?.text
@@ -627,7 +640,8 @@ internal fun shareAskOf(
         query = turn.userText,
         userMsg = turn.userText,
         modelInput = turn.modelUserInput ?: ModelUserInput(turn.userText),
-        contentDesc = storedContent ?: buildShareAsk(payload, "", templates, emptyList(), files, protocol).contentDesc,
+        contentDesc = storedContent
+            ?: buildShareAsk(payload, "", templates, emptyList(), files, protocol, modelSupport).contentDesc,
         audio = turn.userAudio,
         images = turn.userImages,
         files = turn.userFiles,
@@ -672,6 +686,7 @@ private fun ShareFlow(payload: SharePayload) {
         fileTotalLimit = stringResource(R.string.share_prompt_file_total_limit),
         fileTooMany = stringResource(R.string.share_prompt_file_too_many),
         fileUnreadable = stringResource(R.string.share_prompt_file_unreadable),
+        fileModelAdvisory = stringResource(R.string.share_prompt_file_model_advisory),
     )
 
     // Голосовой ввод — общий контроллер (toggle-STT, hold-to-talk, разрешения),
@@ -684,11 +699,17 @@ private fun ShareFlow(payload: SharePayload) {
     // по mode_config/{mode}) и при возобновлении активности: предупреждения должны
     // следовать за выбором модели, а не за протоколом на момент входа в шаринг.
     var fileProtocol by remember { mutableStateOf<ModelProtocol?>(null) }
+    // Заявленная моделью поддержка входа (каталог моделей) — advisory-предупреждения
+    // панели и описания запроса; доставку не блокирует.
+    var fileModelSupport by remember { mutableStateOf<ru.outsideproarts.oassist.core.provider.ModelFileSupport?>(null) }
     LaunchedEffect(showModeSettings) {
         if (showModeSettings) return@LaunchedEffect
         val factory = runCatching { AgentFactory.get() }.getOrNull() ?: return@LaunchedEffect
         fileProtocol = runCatching {
             factory.protocolFor(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
+        }.getOrNull()
+        fileModelSupport = runCatching {
+            factory.declaredFileSupport(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
         }.getOrNull()
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -700,6 +721,9 @@ private fun ShareFlow(payload: SharePayload) {
                     val factory = runCatching { AgentFactory.get() }.getOrNull() ?: return@launch
                     fileProtocol = runCatching {
                         factory.protocolFor(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
+                    }.getOrNull()
+                    fileModelSupport = runCatching {
+                        factory.declaredFileSupport(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
                     }.getOrNull()
                 }
             }
@@ -740,7 +764,7 @@ private fun ShareFlow(payload: SharePayload) {
                 // Отправка недоступна: распознанное не теряется — уходит в поле.
                 vm.question = TextFieldValue(text)
             } else {
-                val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files, fileProtocol)
+                val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files, fileProtocol, fileModelSupport)
                 val net = ru.outsideproarts.oassist.core.net.NetworkHandle.get()
                 if (net != null && !net.isOnline.value) vm.deferAsk(request) else vm.ask(request)
                 vm.question = TextFieldValue("")
@@ -749,7 +773,7 @@ private fun ShareFlow(payload: SharePayload) {
         onSendAudio = { audio ->
             // Голосовой ход без текста — как в Chat; пре-чек сети общий.
             if (!payload.unsupported) {
-                val base = buildShareAsk(payload, "", templates, vm.images, vm.files, fileProtocol)
+                val base = buildShareAsk(payload, "", templates, vm.images, vm.files, fileProtocol, fileModelSupport)
                 val request = base.copy(
                     userMsg = "",
                     // Пустой текст вопроса, но контекст описания сохраняется:
@@ -811,6 +835,7 @@ private fun ShareFlow(payload: SharePayload) {
             payloadLoadFailed = vm.payloadLoadFailed,
             files = vm.files,
             fileProtocol = fileProtocol,
+            fileModelSupport = fileModelSupport,
             chats = chats,
             sortOrder = sortOrder,
             onSortOrderChange = { order ->
@@ -842,6 +867,7 @@ private fun ShareFlow(payload: SharePayload) {
             payloadLoadFailed = vm.payloadLoadFailed,
             files = vm.files,
             fileProtocol = fileProtocol,
+            fileModelSupport = fileModelSupport,
             chatTitle = vm.chatTitle,
             isSaved = vm.chatId != null,
             turns = vm.turns,
@@ -850,7 +876,7 @@ private fun ShareFlow(payload: SharePayload) {
             onRollbackToTurn = vm::rollbackToTurn,
             onRegenerateTurn = { turnId ->
                 vm.turns.firstOrNull { it.id == turnId }?.turn?.let { turn ->
-                    vm.regenerateTurn(turnId, shareAskOf(payload, templates, vm.files, turn, fileProtocol))
+                    vm.regenerateTurn(turnId, shareAskOf(payload, templates, vm.files, turn, fileProtocol, fileModelSupport))
                 }
             },
             onRegenerateActive = vm::regenerateActive,
@@ -869,7 +895,7 @@ private fun ShareFlow(payload: SharePayload) {
             onSend = { text ->
                 if (text.isNotBlank() && vm.canSend && !payload.unsupported) {
                     val net = ru.outsideproarts.oassist.core.net.NetworkHandle.get()
-                    val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files, fileProtocol)
+                    val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files, fileProtocol, fileModelSupport)
                     if (net != null && !net.isOnline.value) {
                         // Сеть пропала: запрос встанет в очередь на повтор
                         // и сразу покажется в ленте ожидания (как в Chat).
@@ -942,6 +968,7 @@ private fun ShareChatList(
     payloadLoadFailed: Boolean,
     files: List<SharedFile>,
     fileProtocol: ModelProtocol?,
+    fileModelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
     chats: List<ChatSummary>,
     sortOrder: ChatSortOrder,
     onSortOrderChange: (ChatSortOrder) -> Unit,
@@ -981,6 +1008,7 @@ private fun ShareChatList(
                     payloadLoadFailed = payloadLoadFailed,
                     files = files,
                     fileProtocol = fileProtocol,
+                    fileModelSupport = fileModelSupport,
                 )
             }
         },
@@ -1006,6 +1034,7 @@ private fun ShareConversation(
     payloadLoadFailed: Boolean,
     files: List<SharedFile>,
     fileProtocol: ModelProtocol?,
+    fileModelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
     chatTitle: String,
     isSaved: Boolean,
     turns: List<ru.outsideproarts.oassist.core.model.StoredTurnEntry>,
@@ -1230,6 +1259,7 @@ private fun ShareConversation(
                         payloadLoadFailed = payloadLoadFailed,
                         files = files,
                         fileProtocol = fileProtocol,
+                        fileModelSupport = fileModelSupport,
                     )
                 }
             }
@@ -1361,12 +1391,15 @@ private fun ShareConversation(
  * неизвестен — недоставку по формату/размеру не утверждаем (кроме фактов
  * загрузки в [problem]). Видео/аудио, которые интерфейс провайдера не
  * принимает, называются отдельно от «модель не поддерживает формат».
+ * [advisory] — сомнительная поддержка файла моделью по каталогу моделей:
+ * содержимое уйдёт, но строка честно предупреждает (приоритет у недоставки).
  */
 @androidx.annotation.StringRes
 internal fun fileDeliveryWarning(
     file: SharedFile?,
     protocol: ModelProtocol?,
     problem: SharedFileUnavailable? = file?.unavailable,
+    advisory: ru.outsideproarts.oassist.core.provider.ModelFileAdvisory? = null,
 ): Int? = when (problem) {
     SharedFileUnavailable.TOO_LARGE -> R.string.share_file_skip_too_large
     SharedFileUnavailable.TOTAL_LIMIT -> R.string.share_file_skip_total_limit
@@ -1379,7 +1412,14 @@ internal fun fileDeliveryWarning(
             isAudioMime(file.mimeType) -> R.string.share_file_skip_audio_unsupported
             else -> R.string.share_file_skip_unsupported_model
         }
-        else -> null
+        else -> when (advisory) {
+            ru.outsideproarts.oassist.core.provider.ModelFileAdvisory.VIDEO -> R.string.share_file_model_video_advisory
+            ru.outsideproarts.oassist.core.provider.ModelFileAdvisory.AUDIO -> R.string.share_file_model_audio_advisory
+            ru.outsideproarts.oassist.core.provider.ModelFileAdvisory.PDF -> R.string.share_file_model_pdf_advisory
+            ru.outsideproarts.oassist.core.provider.ModelFileAdvisory.IMAGE -> R.string.share_file_model_image_advisory
+            ru.outsideproarts.oassist.core.provider.ModelFileAdvisory.FILE -> R.string.share_file_model_file_advisory
+            null -> null
+        }
     }
 }
 
@@ -1391,6 +1431,7 @@ private fun ShareReceivedPanel(
     payloadLoadFailed: Boolean,
     files: List<SharedFile> = emptyList(),
     fileProtocol: ModelProtocol? = null,
+    fileModelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
 ) {
     val receivedLabel = stringResource(R.string.share_received_label)
     val imagesCount = stringResource(R.string.share_images_count, payload.imageUris.size)
@@ -1443,13 +1484,28 @@ private fun ShareReceivedPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 // До отправки — честно о недоставке: недоступное содержимое
-                // (лимит, сбой чтения) либо формат вне возможностей модели.
-                val warning = fileDeliveryWarning(file, fileProtocol, fileProblems.getOrNull(index))
+                // (лимит, сбой чтения), формат вне возможностей модели либо
+                // advisory каталога моделей (содержимое уйдёт, но модель может
+                // его не поддерживать).
+                val problem = fileProblems.getOrNull(index)
+                val skipsDelivery = problem != null ||
+                    (file != null && file.part != null && fileProtocol != null &&
+                        !fileProtocol.supportsFileMime(file.mimeType))
+                val advice = if (!skipsDelivery && file?.part != null) {
+                    fileModelSupport.fileAdvisory(file.mimeType)
+                } else {
+                    null
+                }
+                val warning = fileDeliveryWarning(file, fileProtocol, problem, advice)
                 if (warning != null) {
                     Text(
                         text = stringResource(warning),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (skipsDelivery) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        },
                     )
                 }
             }

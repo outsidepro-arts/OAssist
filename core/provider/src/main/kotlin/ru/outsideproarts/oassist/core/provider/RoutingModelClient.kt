@@ -104,6 +104,12 @@ class RoutingModelClient internal constructor(
     override suspend fun resolvedProtocol(modelId: String): ModelProtocol =
         protocolsFor(modelId, protocolOverride(modelId)).first()
 
+    /** Заявленная моделью поддержка входа по каталогу; null — модель/данные неизвестны. */
+    override suspend fun declaredFileSupport(modelId: String): ModelFileSupport? {
+        val key = catalogKey(template.baseUrl) ?: return null
+        return modelsDev?.fileSupportFor(key, modelId)
+    }
+
     override suspend fun fetchModels(): List<ModelInfo> {
         if (fetchScheme == ModelFetchScheme.NONE) return emptyList()
         // Auth листинга следует фиксированному протоколу (нативная схема),

@@ -4,7 +4,9 @@ import kotlinx.serialization.Serializable
 
 /**
  * Извлечённый срез каталога models.dev для одного провайдера: маршрутизация
- * протокола по `provider.npm` + читаемые имена моделей.
+ * протокола по `provider.npm`, читаемые имена моделей и заявленная моделью
+ * поддержка входных модальностей/файлов (advisory — см. `ModelFileSupport`).
+ * Поля с дефолтами переживают старые снапшоты кэша без новых данных.
  */
 @Serializable
 data class ModelsDevSnapshot(
@@ -13,6 +15,10 @@ data class ModelsDevSnapshot(
     val npmByModelId: Map<String, String> = emptyMap(),
     /** id модели → человекочитаемое имя (для label в пикере). */
     val nameByModelId: Map<String, String> = emptyMap(),
+    /** id модели → флаг `attachment` каталога (заявленная поддержка файловых вложений). */
+    val attachmentByModelId: Map<String, Boolean> = emptyMap(),
+    /** id модели → `modalities.input` каталога (`text`/`image`/`pdf`/`video`/`audio`). */
+    val modalitiesByModelId: Map<String, Set<String>> = emptyMap(),
 )
 
 /** Персистентный кэш срезов models.dev по ключу провайдера (напр. `opencode`). */

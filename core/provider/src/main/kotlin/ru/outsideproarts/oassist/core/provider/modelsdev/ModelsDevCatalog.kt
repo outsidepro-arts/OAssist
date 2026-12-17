@@ -7,9 +7,12 @@ import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import ru.outsideproarts.oassist.core.provider.ModelFileSupport
 import ru.outsideproarts.oassist.core.provider.ProviderJson
 
 /**
@@ -39,6 +42,19 @@ class ModelsDevCatalog(
     suspend fun namesFor(providerKey: String): Map<String, String> =
         snapshotFor(providerKey)?.nameByModelId ?: emptyMap()
 
+    /**
+     * Заявленная моделью поддержка файлов и входных модальностей; null — модели
+     * в каталоге нет либо данных о модальностях/вложениях нет. Только advisory:
+     * предупреждения UI и модели, доставку данные не блокируют.
+     */
+    suspend fun fileSupportFor(providerKey: String, modelId: String): ModelFileSupport? {
+        val snapshot = snapshotFor(providerKey) ?: return null
+        val attachment = snapshot.attachmentByModelId[modelId]
+        val modalities = snapshot.modalitiesByModelId[modelId].orEmpty()
+        if (attachment == null && modalities.isEmpty()) return null
+        return ModelFileSupport(attachment = attachment, inputModalities = modalities)
+    }
+
     suspend fun snapshotFor(providerKey: String): ModelsDevSnapshot? = mutex.withLock {
         val cached = memory[providerKey] ?: cache.read(providerKey)
         if (cached != null && now() - cached.updatedAtEpochMs < TTL_MS) {
@@ -63,9 +79,23 @@ class ModelsDevCatalog(
         val body = withTimeoutOrNull(FETCH_TIMEOUT_MS) {
             runCatching { http.get(API_URL).bodyAsText() }.getOrNull()
         } ?: return null
-        val (npm, names) = extractSlice(body, providerKey) ?: return null
-        return ModelsDevSnapshot(updatedAtEpochMs = now(), npmByModelId = npm, nameByModelId = names)
+        val slice = extractSlice(body, providerKey) ?: return null
+        return ModelsDevSnapshot(
+            updatedAtEpochMs = now(),
+            npmByModelId = slice.npmByModelId,
+            nameByModelId = slice.nameByModelId,
+            attachmentByModelId = slice.attachmentByModelId,
+            modalitiesByModelId = slice.modalitiesByModelId,
+        )
     }
+
+    /** Срез одного провайдера из `api.json`; [extractSlice] за схемой полей. */
+    internal data class CatalogSlice(
+        val npmByModelId: Map<String, String>,
+        val nameByModelId: Map<String, String>,
+        val attachmentByModelId: Map<String, Boolean>,
+        val modalitiesByModelId: Map<String, Set<String>>,
+    )
 
     companion object {
         const val API_URL = "https://models.dev/api.json"
@@ -75,21 +105,31 @@ class ModelsDevCatalog(
 
         /**
          * Чистое извлечение среза провайдера из тела `api.json`:
-         * `.<providerKey>.models.<id>.provider.npm` и `.name`. Кривой JSON — null.
+         * `.<providerKey>.models.<id>.provider.npm`, `.name`, `.attachment` и
+         * `.modalities.input`. Кривой JSON — null.
          */
-        internal fun extractSlice(body: String, providerKey: String): Pair<Map<String, String>, Map<String, String>>? {
+        internal fun extractSlice(body: String, providerKey: String): CatalogSlice? {
             val root = runCatching { ProviderJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
             val models = root[providerKey]?.jsonObject?.get("models")?.jsonObject ?: return null
             val npm = mutableMapOf<String, String>()
             val names = mutableMapOf<String, String>()
+            val attachment = mutableMapOf<String, Boolean>()
+            val modalities = mutableMapOf<String, Set<String>>()
             for ((id, value) in models) {
                 val model = value as? JsonObject ?: continue
                 val modelNpm = model["provider"]?.jsonObject?.get("npm")?.jsonPrimitive?.content
                 if (!modelNpm.isNullOrBlank()) npm[id] = modelNpm
                 val name = model["name"]?.jsonPrimitive?.content
                 if (!name.isNullOrBlank()) names[id] = name
+                val hasAttachment = model["attachment"]?.jsonPrimitive?.booleanOrNull
+                if (hasAttachment != null) attachment[id] = hasAttachment
+                val input = model["modalities"]?.jsonObject?.get("input") as? JsonArray
+                val inputSet = input.orEmpty()
+                    .mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    .toSet()
+                if (inputSet.isNotEmpty()) modalities[id] = inputSet
             }
-            return npm to names
+            return CatalogSlice(npm, names, attachment, modalities)
         }
     }
 }

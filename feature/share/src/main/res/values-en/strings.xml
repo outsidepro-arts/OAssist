@@ -25,6 +25,7 @@
     <string name="share_prompt_file_total_limit">File: %1$s — content not attached (attachments exceed the %2$d MB total limit)\n</string>
     <string name="share_prompt_file_too_many">File: %1$s — not attached (file count exceeds the limit of %2$d)\n</string>
     <string name="share_prompt_file_unreadable">File: %1$s — content not attached (the file could not be read)\n</string>
+    <string name="share_prompt_file_model_advisory">File: %1$s — content sent; the model catalog suggests the selected model may not support this format\n</string>
     <string name="share_file_skip_too_large">Content will not be sent: the file exceeds the size limit</string>
     <string name="share_file_skip_total_limit">Content will not be sent: the attachments exceed the total limit</string>
     <string name="share_file_skip_too_many">Content will not be sent: the file count limit is exceeded</string>
@@ -32,6 +33,11 @@
     <string name="share_file_skip_unsupported_model">Content will not be sent: the selected model does not support this format</string>
     <string name="share_file_skip_video_unsupported">Content will not be sent: the selected provider\'s interface does not accept video</string>
     <string name="share_file_skip_audio_unsupported">Content will not be sent: the selected provider\'s interface does not accept audio</string>
+    <string name="share_file_model_video_advisory">Content will be sent, but the model catalog does not declare video support for the selected model</string>
+    <string name="share_file_model_audio_advisory">Content will be sent, but the model catalog does not declare audio support for the selected model</string>
+    <string name="share_file_model_pdf_advisory">Content will be sent, but the model catalog does not declare PDF support for the selected model</string>
+    <string name="share_file_model_image_advisory">Content will be sent, but the model catalog does not declare image support for the selected model</string>
+    <string name="share_file_model_file_advisory">Content will be sent, but the model catalog does not declare file attachment support for the selected model</string>
     <string name="share_back">Back to chat list</string>
     <string name="share_save_chat">Save chat</string>
     <string name="share_delete_chat">Delete chat</string>

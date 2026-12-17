@@ -131,4 +131,53 @@ class FileWireTest {
         val otherNote = filesUnsupportedNote(listOf(FilePart("arc.zip", "application/zip", "AAAA")))
         assertTrue(otherNote.contains("формат не поддерживается выбранной моделью"))
     }
+
+    @Test
+    fun advisoryFlagsOnlyUndeclaredModalities() {
+        val multimodal = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image", "pdf"))
+        assertNull(multimodal.fileAdvisory("image/png"))
+        assertNull(multimodal.fileAdvisory("application/pdf"))
+        // Заявленные вложения покрывают и документы, и бинарники.
+        assertNull(multimodal.fileAdvisory("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+        // Модальности известны, видео/аудио в них нет — модель их не заявляет.
+        assertEquals(ModelFileAdvisory.VIDEO, multimodal.fileAdvisory("video/mp4"))
+        assertEquals(ModelFileAdvisory.AUDIO, multimodal.fileAdvisory("audio/mpeg"))
+
+        val textOnly = ModelFileSupport(attachment = false, inputModalities = setOf("text"))
+        assertEquals(ModelFileAdvisory.IMAGE, textOnly.fileAdvisory("image/png"))
+        assertEquals(ModelFileAdvisory.PDF, textOnly.fileAdvisory("application/pdf"))
+        assertEquals(ModelFileAdvisory.VIDEO, textOnly.fileAdvisory("video/mp4"))
+        assertEquals(ModelFileAdvisory.AUDIO, textOnly.fileAdvisory("audio/mpeg"))
+        assertEquals(ModelFileAdvisory.FILE, textOnly.fileAdvisory("application/zip"))
+    }
+
+    @Test
+    fun advisorySilentWithoutCatalogData() {
+        // Каталог модель не знает либо данных нет — ничего не утверждаем.
+        val unknown: ModelFileSupport? = null
+        assertNull(unknown.fileAdvisory("video/mp4"))
+        assertNull(unknown.fileAdvisory("application/pdf"))
+        assertNull(ModelFileSupport().fileAdvisory("video/mp4"))
+        assertNull(ModelFileSupport().fileAdvisory("application/zip"))
+
+        // О файлах-вложениях судим только по явному флагу: без него молчим.
+        assertNull(ModelFileSupport(attachment = null, inputModalities = setOf("text")).fileAdvisory("application/zip"))
+        // А вот известный список модальностей — достаточное основание для остальных категорий.
+        assertEquals(
+            ModelFileAdvisory.IMAGE,
+            ModelFileSupport(attachment = null, inputModalities = setOf("text")).fileAdvisory("image/png"),
+        )
+    }
+
+    @Test
+    fun advisoryCategoryMapsMimeFamilies() {
+        assertEquals(ModelFileAdvisory.PDF, fileAdvisoryCategory("application/pdf"))
+        assertEquals(ModelFileAdvisory.PDF, fileAdvisoryCategory("application/x-pdf"))
+        assertEquals(ModelFileAdvisory.IMAGE, fileAdvisoryCategory("image/png"))
+        assertEquals(ModelFileAdvisory.VIDEO, fileAdvisoryCategory("video/mp4"))
+        assertEquals(ModelFileAdvisory.AUDIO, fileAdvisoryCategory("audio/mpeg"))
+        assertEquals(ModelFileAdvisory.AUDIO, fileAdvisoryCategory("audio/mp4"))
+        assertEquals(ModelFileAdvisory.FILE, fileAdvisoryCategory("text/plain"))
+        assertEquals(ModelFileAdvisory.FILE, fileAdvisoryCategory("application/zip"))
+    }
 }

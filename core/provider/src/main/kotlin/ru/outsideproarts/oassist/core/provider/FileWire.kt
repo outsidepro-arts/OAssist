@@ -105,6 +105,59 @@ fun isVideoMime(mimeType: String): Boolean = normalizeFileMime(mimeType).startsW
 /** Аудио-вложение файлом (не голосовая заметка): Anthropic аудио не принимает вовсе. */
 fun isAudioMime(mimeType: String): Boolean = normalizeFileMime(mimeType).startsWith("audio/")
 
+/**
+ * Заявленная каталогом models.dev поддержка входа моделью: флаг `attachment`
+ * и `modalities.input`. Только advisory — данные каталога предупреждают
+ * («модель может не поддерживать X»), но никогда не блокируют доставку:
+ * каталог community-источник и может ошибаться в сторону отказа.
+ */
+data class ModelFileSupport(
+    /** Флаг `attachment` каталога; null — поля в каталоге нет. */
+    val attachment: Boolean? = null,
+    /** `modalities.input` каталога (`text`/`image`/`pdf`/`video`/`audio`); пусто — данных нет. */
+    val inputModalities: Set<String> = emptySet(),
+)
+
+/** Категория файла в терминах входных модальностей каталога models.dev. */
+enum class ModelFileAdvisory { IMAGE, PDF, VIDEO, AUDIO, FILE }
+
+/** Категория файла для advisory-проверки по каталогу моделей. */
+fun fileAdvisoryCategory(mimeType: String): ModelFileAdvisory = when {
+    normalizeFileMime(mimeType) == PDF_MIME -> ModelFileAdvisory.PDF
+    normalizeFileMime(mimeType).startsWith("image/") -> ModelFileAdvisory.IMAGE
+    isVideoMime(mimeType) -> ModelFileAdvisory.VIDEO
+    isAudioMime(mimeType) -> ModelFileAdvisory.AUDIO
+    else -> ModelFileAdvisory.FILE
+}
+
+/**
+ * Advisory-причина файла по каталогу моделей; null — каталог поддержку заявляет
+ * либо данных нет (молчим, ничего не утверждаем). Предупреждение не влияет на
+ * доставку: файл уходит байтами в любом случае ([supportsFileMime] решает
+ * только провод).
+ */
+fun ModelFileSupport?.fileAdvisory(mimeType: String): ModelFileAdvisory? {
+    val support = this ?: return null
+    if (support.inputModalities.isEmpty() && support.attachment == null) return null
+    val category = fileAdvisoryCategory(mimeType)
+    if (category == ModelFileAdvisory.FILE) {
+        // О файловых вложениях (документы, бинарники) судим только по явному
+        // флагу: при его отсутствии данных нет — не предупреждаем.
+        return if (support.attachment == false) category else null
+    }
+    // Модальности известны, но категории в них нет — модель её не заявляет.
+    if (support.inputModalities.isEmpty()) return null
+    val declared = when (category) {
+        ModelFileAdvisory.IMAGE -> "image" in support.inputModalities
+        ModelFileAdvisory.VIDEO -> "video" in support.inputModalities
+        ModelFileAdvisory.AUDIO -> "audio" in support.inputModalities
+        // PDF у каталога — отдельная модальность, но и флаг вложений его покрывает.
+        ModelFileAdvisory.PDF -> "pdf" in support.inputModalities || support.attachment == true
+        ModelFileAdvisory.FILE -> true
+    }
+    return if (declared) null else category
+}
+
 /** Принимает ли протокол данный MIME байтами; false — файл уходит модель заметкой. */
 fun ModelProtocol.supportsFileMime(mimeType: String): Boolean {
     val mime = normalizeFileMime(mimeType)

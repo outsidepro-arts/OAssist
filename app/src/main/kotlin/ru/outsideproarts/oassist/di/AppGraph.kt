@@ -329,6 +329,12 @@ class AppGraph private constructor(context: Context) {
             return modelClientFor(profile).resolvedProtocol(modelId)
         }
 
+        override suspend fun declaredFileSupport(mode: ru.outsideproarts.oassist.core.model.AssistMode): ru.outsideproarts.oassist.core.provider.ModelFileSupport? {
+            val modelId = data.providers.modeConfig(mode).modelId?.takeIf { it.isNotBlank() } ?: return null
+            val profile = providerForMode(mode) ?: return null
+            return modelClientFor(profile).declaredFileSupport(modelId)
+        }
+
         override suspend fun agentFor(profile: ProviderProfile, mode: ru.outsideproarts.oassist.core.model.AssistMode): ru.outsideproarts.oassist.core.agent.AgentLoop {
             val diagnosticId = kotlin.coroutines.coroutineContext[ru.outsideproarts.oassist.core.model.diagnostics.DiagnosticContext]?.operationId
                 ?: ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics.newOperationId()
