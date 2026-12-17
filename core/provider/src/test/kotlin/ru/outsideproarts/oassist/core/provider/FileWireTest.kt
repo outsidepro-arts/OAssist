@@ -217,6 +217,24 @@ class FileWireTest {
     }
 
     @Test
+    fun videoDeliveryFollowsDeclaredModalitiesBeyondWireMatrix() {
+        // Gemini-провод увозит видео сам; остальным нужна заявленная моделью
+        // поддержка (листинг провайдера) — тогда chat/completions получает
+        // video_url-часть (де-факто расширение агрегаторов).
+        val videoDeclared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "video"))
+        val noVideo = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"))
+        assertTrue(ModelProtocol.GEMINI_GENERATE.deliversFileMime("video/mp4", null as ModelFileSupport?))
+        assertTrue(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", videoDeclared))
+        assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", noVideo))
+        assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", null as ModelFileSupport?))
+        // Responses-провод не проверен живьём — честно не обещаем.
+        assertFalse(ModelProtocol.OPENAI_RESPONSES.deliversFileMime("video/mp4", videoDeclared))
+        // Невидео ведёт себя как проводная матрица.
+        assertTrue(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("application/pdf", noVideo))
+        assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("application/zip", videoDeclared))
+    }
+
+    @Test
     fun advisoryCategoryMapsMimeFamilies() {
         assertEquals(ModelFileAdvisory.PDF, fileAdvisoryCategory("application/pdf"))
         assertEquals(ModelFileAdvisory.PDF, fileAdvisoryCategory("application/x-pdf"))

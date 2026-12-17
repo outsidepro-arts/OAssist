@@ -230,7 +230,7 @@ internal fun protocolClient(
     http: HttpClient,
     modelInfo: suspend (String) -> ModelInfo? = { null },
 ): ModelClient = when (protocol) {
-    ModelProtocol.OPENAI_COMPLETIONS -> OpenAiCompatibleClient(endpoint, http)
+    ModelProtocol.OPENAI_COMPLETIONS -> OpenAiCompatibleClient(endpoint, http, modelInfo)
     ModelProtocol.OPENAI_RESPONSES -> OpenAiResponsesClient(endpoint, http)
     ModelProtocol.ANTHROPIC_MESSAGES -> AnthropicClient(endpoint, http, modelInfo)
     ModelProtocol.GEMINI_GENERATE -> GeminiClient(endpoint, http)

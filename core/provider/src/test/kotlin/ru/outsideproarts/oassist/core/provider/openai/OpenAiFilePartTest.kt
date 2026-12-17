@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.outsideproarts.oassist.core.model.ChatMessage
@@ -14,7 +15,8 @@ import ru.outsideproarts.oassist.core.provider.ProviderJson
 
 /**
  * Файлы-вложения в OpenAI-проводах: PDF — `file`/`input_file` (file_data),
- * wav/mp3 — `input_audio`; видео и прочее байтами не уходит — заметка в тексте.
+ * wav/mp3 — `input_audio`; видео — `video_url` с data URI при заявленной
+ * моделью поддержке видео (листинг провайдера), иначе заметка в тексте.
  */
 class OpenAiFilePartTest {
 
@@ -55,6 +57,22 @@ class OpenAiFilePartTest {
         assertTrue(text.startsWith("вопрос"))
         assertTrue(text.contains("clip.mp4"))
         assertTrue(text.contains("не передано"))
+    }
+
+    @Test
+    fun videoFile_declaredByModel_serializesVideoUrlPartWithDataSource() {
+        // Модель заявила видео в листинге провайдера (живой кейс Polza:
+        // base64 MP4 через video_url принят и обработан) — видео уезжает
+        // data URI-частью, без заметок.
+        val dto = with(OpenAiCompatibleClient) {
+            ChatMessage(ChatRole.USER, "вопрос", files = listOf(video)).toDto(declaredVideo = true)
+        }
+
+        val parts = dto.content as JsonArray
+        val videoPart = parts.single { it.jsonObject["type"]!!.jsonPrimitive.content == "video_url" }.jsonObject
+        assertEquals("data:video/mp4;base64,AAAA", videoPart["video_url"]!!.jsonObject["url"]!!.jsonPrimitive.content)
+        val text = parts.single { it.jsonObject["type"]!!.jsonPrimitive.content == "text" }.jsonObject
+        assertFalse(text["text"]!!.jsonPrimitive.content.contains("не передано"))
     }
 
     @Test

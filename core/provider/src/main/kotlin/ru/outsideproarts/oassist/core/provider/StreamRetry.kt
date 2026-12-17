@@ -74,6 +74,26 @@ fun Throwable.isPayloadTooLarge(): Boolean {
     return PAYLOAD_TOO_LARGE_MARKERS.any { it in text }
 }
 
+/**
+ * Отказ провайдера по формату content-части вложений: шлюз не принял
+ * `video_url`/`image_url`/`input_audio`/`file_data` (расширения агрегаторов
+ * бывают уже заявленных листингом возможностей). Маркеры узкие — только про
+ * части контента и их типы; ловится лишь текст исключения провайдера, не
+ * текст модели. Сигнал того же повтора без вложений, что и размер
+ * (см. retryWithoutAttachments).
+ */
+fun Throwable.isAttachmentFormatRejection(): Boolean {
+    val err = runCatching { ProviderError.from(this) }.getOrNull() ?: return false
+    val text = (err.raw ?: err.message).orEmpty().lowercase()
+    return ATTACHMENT_FORMAT_MARKERS.any { it in text }
+}
+
+private val ATTACHMENT_FORMAT_MARKERS = listOf(
+    "unsupported content", "invalid content", "unknown content type",
+    "video_url", "image_url", "input_audio", "file_data",
+    "неподдерживаемый тип содержимого", "недопустимый тип содержимого",
+)
+
 private val PAYLOAD_TOO_LARGE_MARKERS = listOf(
     "payload too large", "request too large", "entity too large", "body too large",
     "payload_too_large", "request_too_large", "entity_too_large", "body_too_large",

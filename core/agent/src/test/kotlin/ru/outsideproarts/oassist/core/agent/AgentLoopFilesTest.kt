@@ -148,6 +148,41 @@ class AgentLoopFilesTest {
         assertTrue(retry.any { it.content.contains(FILE_REJECTED_NOTE.trim()) })
     }
 
+    /** Провайдер не принимает формат content-части вложений; без файлов отвечает. */
+    private class FormatLimitedClient : ModelClient {
+        val seenMessages = mutableListOf<List<ChatMessage>>()
+        override suspend fun fetchModels(): List<ModelInfo> = emptyList()
+        override fun chatCompletionStream(
+            modelId: String,
+            messages: List<ChatMessage>,
+            tools: List<ToolSchemaDto>,
+            reasoningEnabled: Boolean,
+        ): Flow<ChatChunk> {
+            seenMessages.add(messages)
+            return if (messages.any { it.files.isNotEmpty() }) {
+                flow { throw ru.outsideproarts.oassist.core.provider.ProviderError.Http(400, "unsupported content type: video_url") }
+            } else {
+                flowOf(ChatChunk.Content("без вложений"), ChatChunk.Finish("stop"))
+            }
+        }
+    }
+
+    @Test
+    fun formatRejectionRetriesOnceWithoutAttachmentsWithItsOwnNote() = runTest {
+        val client = FormatLimitedClient()
+        val chunks = AgentLoop(client)
+            .stream("m", null, emptyList(), "вопрос", files = listOf(filePart("clip.mp4", 10)))
+            .toList()
+
+        // Ход завершается ответом второго запроса, а не ошибкой.
+        assertEquals(listOf("без вложений", "stop"), chunks.map { (it as? ChatChunk.Content)?.delta ?: (it as? ChatChunk.Finish)?.reason })
+        val retry = client.seenMessages[1]
+        assertTrue(retry.none { it.files.isNotEmpty() })
+        // Причина честно «формат», не «размер».
+        assertTrue(retry.any { it.content.contains(FILE_REJECTED_FORMAT_NOTE.trim()) })
+        assertTrue(retry.none { it.content.contains(FILE_REJECTED_NOTE.trim()) })
+    }
+
     @Test
     fun nonSizeFailureDoesNotDropAttachments() = runTest {
         val client = object : ModelClient {

@@ -199,6 +199,23 @@ fun ModelProtocol.supportsFileMime(mimeType: String): Boolean {
 }
 
 /**
+ * Уезжает ли файл байтами реально: проводная матрица [supportsFileMime] плюс
+ * заявленные моделью входные модальности (`input_modalities` листинга
+ * провайдера). Видео увозят gemini-провод и chat/completions тех шлюзов, чья
+ * модель заявила видео: их `video_url`-часть с data URI — де-факто расширение
+ * агрегаторов (живой тест Polza, 2026-12: base64 MP4 принят и обработан).
+ * Не заявлено — честная недоставка, не гадание.
+ */
+fun ModelProtocol.deliversFileMime(mimeType: String, declared: ModelFileSupport?): Boolean =
+    deliversFileMime(mimeType, videoDeclared = declared?.inputModalities?.contains("video") == true)
+
+/** [deliversFileMime] с фактом «модель заявила видео» (листинг провайдера). */
+fun ModelProtocol.deliversFileMime(mimeType: String, videoDeclared: Boolean): Boolean {
+    if (supportsFileMime(mimeType)) return true
+    return this == ModelProtocol.OPENAI_COMPLETIONS && isVideoMime(mimeType) && videoDeclared
+}
+
+/**
  * Лимиты байтовых вложений провода — бюджет **сырых байтов** файла (без
  * base64). Документированные цифры проводов считаются на разных уровнях, и
  * это различие важно:

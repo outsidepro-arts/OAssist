@@ -77,12 +77,12 @@ import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.model.ModelUserInput
 import ru.outsideproarts.oassist.core.model.StoredTurn
 import ru.outsideproarts.oassist.core.provider.ImageCodec
+import ru.outsideproarts.oassist.core.provider.deliversFileMime
 import ru.outsideproarts.oassist.core.provider.fileAdvisory
 import ru.outsideproarts.oassist.core.provider.fileWireLimits
 import ru.outsideproarts.oassist.core.provider.imagesAdvisory
 import ru.outsideproarts.oassist.core.provider.isAudioMime
 import ru.outsideproarts.oassist.core.provider.isVideoMime
-import ru.outsideproarts.oassist.core.provider.supportsFileMime
 import ru.outsideproarts.oassist.core.speech.SpeechHandle
 import ru.outsideproarts.oassist.core.ui.OAssistDimens
 import ru.outsideproarts.oassist.core.ui.components.ApprovalDialog
@@ -513,6 +513,7 @@ private fun showShareToast(context: android.content.Context, toast: ShareToast) 
 internal fun sharedFileProblems(
     files: List<SharedFile>,
     protocol: ModelProtocol?,
+    declared: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
 ): List<SharedFileUnavailable?> {
     val limits = protocol?.fileWireLimits()
     var totalBytes = 0L
@@ -522,7 +523,7 @@ internal fun sharedFileProblems(
             file.unavailable != null -> file.unavailable
             file.text != null -> null
             part == null -> SharedFileUnavailable.UNREADABLE
-            limits == null || !protocol.supportsFileMime(file.mimeType) -> null
+            limits == null || !protocol.deliversFileMime(file.mimeType, declared) -> null
             else -> {
                 val maxBytes = limits.maxBytesFor(file.mimeType).toLong()
                 when {
@@ -572,7 +573,7 @@ internal fun buildShareAsk(
     modelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
     visionEnabled: Boolean?,
 ): ShareAskRequest {
-    val problems = sharedFileProblems(files, protocol)
+    val problems = sharedFileProblems(files, protocol, modelSupport)
     val limits = limitsFor(protocol)
     val contentDesc = buildString {
         payload.text?.let { append(String.format(templates.text, it)) }
@@ -1454,16 +1455,17 @@ private fun ShareConversation(
 
 /**
  * Содержимое файла не уйдёт в запрос: недоступно ([problem]) либо провод не
- * увозит его байты (формат вне матрицы FileWire — байты вырежет маппер и
- * допишет заметку). Один гейт для панели и описания запроса — чтобы обещания
- * UI и текст модели не расходились.
+ * увозит его байты (формат вне матрицы FileWire и заявленных моделью
+ * модальностей — байты вырежет маппер и допишет заметку). Один гейт для
+ * панели и описания запроса — чтобы обещания UI и текст модели не расходились.
  */
 internal fun fileContentSkipped(
     file: SharedFile?,
     protocol: ModelProtocol?,
     problem: SharedFileUnavailable?,
+    declared: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
 ): Boolean = problem != null ||
-    (file != null && file.part != null && protocol != null && !protocol.supportsFileMime(file.mimeType))
+    (file != null && file.part != null && protocol != null && !protocol.deliversFileMime(file.mimeType, declared))
 
 /**
  * Advisory каталога моделей — только для файлов, которые реально уедут
@@ -1476,7 +1478,7 @@ internal fun fileModelAdvisory(
     problem: SharedFileUnavailable?,
     support: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
 ): ru.outsideproarts.oassist.core.provider.ModelFileAdvisory? =
-    if (fileContentSkipped(file, protocol, problem) || file?.part == null) {
+    if (fileContentSkipped(file, protocol, problem, support) || file?.part == null) {
         null
     } else {
         support.fileAdvisory(file.mimeType)
@@ -1534,6 +1536,7 @@ internal fun fileDeliveryWarning(
     protocol: ModelProtocol?,
     problem: SharedFileUnavailable? = file?.unavailable,
     advisory: ru.outsideproarts.oassist.core.provider.ModelFileAdvisory? = null,
+    declared: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
 ): Int? = when (problem) {
     SharedFileUnavailable.TOO_LARGE -> R.string.share_file_skip_too_large
     SharedFileUnavailable.TOTAL_LIMIT -> R.string.share_file_skip_total_limit
@@ -1543,7 +1546,7 @@ internal fun fileDeliveryWarning(
         file == null -> null
         // Формат вне матрицы провода — та же недоставка, что у fileContentSkipped
         // (общий гейт с описанием запроса и панелью).
-        fileContentSkipped(file, protocol, problem) -> when {
+        fileContentSkipped(file, protocol, problem, declared) -> when {
             isVideoMime(file.mimeType) -> R.string.share_file_skip_video_unsupported
             isAudioMime(file.mimeType) -> R.string.share_file_skip_audio_unsupported
             else -> R.string.share_file_skip_unsupported_model
@@ -1576,7 +1579,7 @@ private fun ShareReceivedPanel(
     val imageDesc = stringResource(R.string.share_image_attached)
     val textToShow = payload.text?.trim().orEmpty()
     // Причины недоставки по лимитам активного протокола — те же, что в заметке модели.
-    val fileProblems = sharedFileProblems(files, fileProtocol)
+    val fileProblems = sharedFileProblems(files, fileProtocol, fileModelSupport)
 
     OAssistPanel(title = receivedLabel, showTitle = true) {
         if (textToShow.isNotEmpty()) {
@@ -1641,9 +1644,9 @@ private fun ShareReceivedPanel(
                 // его не поддерживать). Один гейт с описанием запроса
                 // (fileContentSkipped/fileModelAdvisory) — панель не врёт.
                 val problem = fileProblems.getOrNull(index)
-                val skipsDelivery = fileContentSkipped(file, fileProtocol, problem)
+                val skipsDelivery = fileContentSkipped(file, fileProtocol, problem, fileModelSupport)
                 val advice = fileModelAdvisory(file, fileProtocol, problem, fileModelSupport)
-                val warning = fileDeliveryWarning(file, fileProtocol, problem, advice)
+                val warning = fileDeliveryWarning(file, fileProtocol, problem, advice, fileModelSupport)
                 if (warning != null) {
                     Text(
                         text = stringResource(warning),

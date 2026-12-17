@@ -7,6 +7,7 @@ import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.provider.ChatChunk
 import ru.outsideproarts.oassist.core.provider.fileWireLimits
+import ru.outsideproarts.oassist.core.provider.isAttachmentFormatRejection
 import ru.outsideproarts.oassist.core.provider.isPayloadTooLarge
 import ru.outsideproarts.oassist.core.provider.supportsFileMime
 
@@ -119,25 +120,29 @@ fun enforceFileBudget(
 /** Заметка модели о вложениях, снятых после отказа провайдера из-за размера запроса. */
 const val FILE_REJECTED_NOTE = "[вложения не переданы: провайдер отклонил запрос из-за размера]"
 
+/** Заметка повтора без вложений при отказе по формату content-части (см. retryWithoutAttachments). */
+const val FILE_REJECTED_FORMAT_NOTE = "[вложения не переданы: провайдер не принял их формат]"
+
 /**
  * Сообщения без файлов: вложения снимаются с заметкой [FILE_REJECTED_NOTE],
  * чтобы модель знала о недоставке и не выдумывала содержимое.
  */
-fun withoutFileAttachments(messages: List<ChatMessage>): List<ChatMessage> =
+fun withoutFileAttachments(messages: List<ChatMessage>, note: String = FILE_REJECTED_NOTE): List<ChatMessage> =
     messages.map { message ->
         if (message.files.isEmpty()) {
             message
         } else {
-            message.copy(files = emptyList(), content = message.content + "\n" + FILE_REJECTED_NOTE)
+            message.copy(files = emptyList(), content = message.content + "\n" + note)
         }
     }
 
 /**
  * Повтор запроса без вложений: строгий провайдер может отклонить тело запроса
  * с файлами как слишком большое (HTTP 413 либо маркеры размера, см.
- * [isPayloadTooLarge]). Один повтор без вложений завершает ход ответом с
- * честной заметкой вместо ошибки — лимиты проводов документированы, но шлюзы
- * агрегаторов бывают строже.
+ * [isPayloadTooLarge]) либо не принять формат content-части ([isAttachmentFormatRejection],
+ * например `video_url` у шлюза без него). Один повтор без вложений завершает
+ * ход ответом с честной заметкой вместо ошибки — лимиты проводов документированы,
+ * но шлюзы агрегаторов бывают строже.
  *
  * Безопасен только до первого чанка (как retryEarlyFailure): после повтор
  * задвоил бы ответ, озвучку и биллинг.
@@ -156,7 +161,10 @@ fun Flow<ChatChunk>.retryWithoutAttachments(
         throw e
     } catch (e: Throwable) {
         val hasFiles = messages.any { it.files.isNotEmpty() }
-        if (emitted || !hasFiles || !e.isPayloadTooLarge()) throw e
-        resubscribe(withoutFileAttachments(messages)).collect { emit(it) }
+        val sizeRejection = e.isPayloadTooLarge()
+        val formatRejection = !sizeRejection && e.isAttachmentFormatRejection()
+        if (emitted || !hasFiles || !(sizeRejection || formatRejection)) throw e
+        val note = if (formatRejection) FILE_REJECTED_FORMAT_NOTE else FILE_REJECTED_NOTE
+        resubscribe(withoutFileAttachments(messages, note)).collect { emit(it) }
     }
 }

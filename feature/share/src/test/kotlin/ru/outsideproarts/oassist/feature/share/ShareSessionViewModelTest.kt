@@ -1122,6 +1122,29 @@ class ShareSessionViewModelTest {
         assertNull(imagesModelAdvisory(1, null))
     }
 
+    @Test fun videoDeliveryFollowsDeclaredModalitiesInPanelToo() {
+        val video = SharedFile("clip.mp4", "video/mp4", part = FilePart("clip.mp4", "video/mp4", "AAAA"))
+        val declaredVideo = ModelFileSupport(attachment = true, inputModalities = setOf("text", "video"))
+
+        // Модель заявила видео (листинг провайдера) — видео уезжает video_url-частью:
+        // панель не обещает недоставку, бюджет его считает, advisory молчит.
+        assertEquals(
+            listOf(null),
+            sharedFileProblems(listOf(video), ModelProtocol.OPENAI_COMPLETIONS, declaredVideo),
+        )
+        assertNull(fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS, null, null, declaredVideo))
+        assertNull(fileModelAdvisory(video, ModelProtocol.OPENAI_COMPLETIONS, null, declaredVideo))
+
+        // Не заявила — прежняя честная недоставка проводом.
+        assertEquals(
+            R.string.share_file_skip_video_unsupported,
+            fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS, null, null, ModelFileSupport(inputModalities = setOf("text"))),
+        )
+        assertTrue(
+            fileContentSkipped(video, ModelProtocol.OPENAI_COMPLETIONS, null, ModelFileSupport(inputModalities = setOf("text"))),
+        )
+    }
+
     @Test fun imagesDeliveryWarningPrioritizesVisionOverCatalogAdvisory() {
         val declared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"))
         val notDeclared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf"))
