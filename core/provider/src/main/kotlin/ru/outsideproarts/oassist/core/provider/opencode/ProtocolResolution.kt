@@ -8,19 +8,57 @@ import ru.outsideproarts.oassist.core.model.ModelProtocol
  *
  * Цепочка: ручной override пользователя → маркер каталога (`provider.npm`
  * из models.dev, см. `ModelsDevCatalog`) → эвристика по id → chat/completions.
- * Живой `/models` агрегаторов тип эндпоинта не отдаёт — без этой цепочки
- * Claude/Gemini/GPT уходят не на те пути (400).
+ * Заявленные провайдером пути API модели ([resolve.catalogEndpoints], его
+ * листинг моделей) ограничивают выбор снизу: провайдер обслуживает модель
+ * только своими путями, и `vendor/model` вроде `google/gemini-*` на
+ * OpenAI-совместимом шлюзе обязан уйти в chat/completions, а не в гемини-путь.
  */
 object ProtocolResolution {
 
     /**
      * Полный резолв модели. [override] — ручной выбор из UI (каталог),
-     * [catalogNpm] — `provider.npm` этой модели из models.dev (null — нет данных).
+     * [catalogNpm] — `provider.npm` этой модели из models.dev (null — нет данных),
+     * [catalogEndpoints] — заявленные провайдером пути API модели (null — не
+     * сообщил; неизвестные пути ограничения не вводят).
      */
-    fun resolve(modelId: String, override: ModelProtocol?, catalogNpm: String?): ModelProtocol {
+    fun resolve(
+        modelId: String,
+        override: ModelProtocol?,
+        catalogNpm: String?,
+        catalogEndpoints: List<String>? = null,
+    ): ModelProtocol {
         override?.let { return it }
-        catalogNpm?.let { npm -> npmToProtocol(npm)?.let { return it } }
-        return heuristic(modelId)
+        val allowed = catalogEndpoints
+            ?.mapNotNull(::protocolForEndpoint)
+            ?.toSet()
+            ?.takeIf { it.isNotEmpty() }
+        catalogNpm?.let { npm ->
+            npmToProtocol(npm)?.let { protocol ->
+                if (allowed == null || protocol in allowed) return protocol
+            }
+        }
+        val guess = heuristic(modelId)
+        if (allowed == null || guess in allowed) return guess
+        // Эвристика вне заявленных путей — самый универсальный из заявленных
+        // (chat/completions обслуживают почти все шлюзы).
+        return listOf(
+            ModelProtocol.OPENAI_COMPLETIONS,
+            ModelProtocol.OPENAI_RESPONSES,
+            ModelProtocol.ANTHROPIC_MESSAGES,
+            ModelProtocol.GEMINI_GENERATE,
+        ).first { it in allowed }
+    }
+
+    /** Проводной протокол заявленного пути API; null — путь не из наших проводов. */
+    private fun protocolForEndpoint(path: String): ModelProtocol? {
+        val normalized = path.lowercase()
+        return when {
+            "generatecontent" in normalized -> ModelProtocol.GEMINI_GENERATE
+            "chat/completions" in normalized -> ModelProtocol.OPENAI_COMPLETIONS
+            "messages" in normalized -> ModelProtocol.ANTHROPIC_MESSAGES
+            "responses" in normalized -> ModelProtocol.OPENAI_RESPONSES
+            else -> null
+        }
     }
 
     /**
@@ -39,13 +77,15 @@ object ProtocolResolution {
     /**
      * Эвристика по id — только для однозначных семейств:
      * `claude*` → messages, `gemini*` → gemini, `gpt*`/`grok*`/`muse*` → responses.
+     * Имя агрегаторов вида `vendor/model` (Polza, OpenRouter) разбирается по
+     * последнему сегменту: `google/gemini-*` — то же семейство, что `gemini*`.
      * Смешанные семейства (qwen: max → completions, flash → messages; minimax:
      * Zen → completions, Go → messages) честно уходят в chat/completions —
      * дефолт `@ai-sdk/openai-compatible` на уровне провайдера models.dev;
      * остальное покрывают каталог и ручной override.
      */
     fun heuristic(modelId: String): ModelProtocol {
-        val id = modelId.lowercase()
+        val id = modelId.lowercase().substringAfterLast('/')
         return when {
             id.startsWith("claude") -> ModelProtocol.ANTHROPIC_MESSAGES
             id.startsWith("gemini") -> ModelProtocol.GEMINI_GENERATE

@@ -86,6 +86,7 @@ class RoutingModelClient internal constructor(
             modelId = modelId,
             override = override,
             catalogNpm = key?.let { modelsDev?.npmFor(it, modelId) },
+            catalogEndpoints = (modelInfo(modelId) ?: fetchedModels[modelId])?.catalogEndpoints,
         )
     }
 

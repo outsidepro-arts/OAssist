@@ -40,6 +40,23 @@ import ru.outsideproarts.oassist.core.model.ProviderProfile
 class RoutingModelClientTest {
 
     @Test
+    fun resolvedProtocolHonorsDeclaredEndpointsOfTheProfile() = runTest {
+        var metadata: ru.outsideproarts.oassist.core.model.ModelInfo? = null
+        val engine = http { respond("""{"data":[]}""", headers = headersOf("Content-Type", "application/json")) }
+        try {
+            val client = ModelClient.create(ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics,
+                profile(null), emptySecrets, engine, modelInfo = { metadata })
+            // Кастомный шлюз заявляет только chat/completions для gemini-модели:
+            // провод обязан уйти в заявленный путь, а не гадаться по имени
+            // (живой кейс Polza: google/gemini-* на OpenAI-совместимом API).
+            metadata = ru.outsideproarts.oassist.core.model.ModelInfo(
+                "google/gemini-3.8-flash", catalogEndpoints = listOf("/api/v1/chat/completions"),
+            )
+            assertEquals(ModelProtocol.OPENAI_COMPLETIONS, client.resolvedProtocol("google/gemini-3.8-flash"))
+        } finally { engine.close() }
+    }
+
+    @Test
     fun declaredFileSupportPrefersProviderListingFacts() = runTest {
         var metadata: ru.outsideproarts.oassist.core.model.ModelInfo? = null
         val engine = http { respond("""{"data":[]}""", headers = headersOf("Content-Type", "application/json")) }
