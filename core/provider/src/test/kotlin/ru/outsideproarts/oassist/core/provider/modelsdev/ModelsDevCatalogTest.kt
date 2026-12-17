@@ -55,11 +55,27 @@ class ModelsDevCatalogTest {
         }
     """.trimIndent()
 
-    private class FakeCache(var snapshot: ModelsDevSnapshot? = null, var writes: Int = 0) : ModelsDevCache {
-        override suspend fun read(providerKey: String): ModelsDevSnapshot? = snapshot
+    private class FakeCache(
+        var snapshot: ModelsDevSnapshot? = null,
+        var writes: Int = 0,
+        var index: ModelsDevIndexSnapshot? = null,
+        var indexWrites: Int = 0,
+    ) : ModelsDevCache {
+        /** Начальное значение — «кэш до первого обновления» для любого ключа. */
+        private val initial = snapshot
+        private val byKey = mutableMapOf<String, ModelsDevSnapshot>()
+
+        override suspend fun read(providerKey: String): ModelsDevSnapshot? = byKey[providerKey] ?: initial
         override suspend fun write(providerKey: String, snapshot: ModelsDevSnapshot) {
             writes += 1
+            byKey[providerKey] = snapshot
             this.snapshot = snapshot
+        }
+
+        override suspend fun readIndex(): ModelsDevIndexSnapshot? = index
+        override suspend fun writeIndex(snapshot: ModelsDevIndexSnapshot) {
+            indexWrites += 1
+            this.index = snapshot
         }
     }
 
@@ -278,7 +294,8 @@ class ModelsDevCatalogTest {
           },
           "third": {
             "models": {
-              "clash": {"attachment": false, "modalities": {"input": ["text"]}}
+              "clash": {"attachment": false, "modalities": {"input": ["text"]}},
+              "lonely": {"attachment": true, "modalities": {"input": ["text", "video"]}}
             }
           }
         }
@@ -303,10 +320,15 @@ class ModelsDevCatalogTest {
         )
         // Идентификаторы нормализуются к нижнему регистру.
         assertEquals(setOf("text"), index.supportByModelId["beam-1.0-501b-a23b"]?.inputModalities)
-        // Расходящиеся срезы — конфликт, записи нет; без фактов — записи нет.
+        // Расходящиеся срезы — конфликт, записи нет; запись без фактов — записи
+        // нет; тёзка с данными из другого среза (third.lonely) — консенсус её
+        // включает: стоп-правило шага 1/2, а не консенсуса, ограждает тёзками.
         assertEquals(setOf("clash"), index.conflictedModelIds)
         assertNull(index.supportByModelId["clash"])
-        assertNull(index.supportByModelId["lonely"])
+        assertEquals(
+            ModelFileSupport(attachment = true, inputModalities = setOf("text", "video")),
+            index.supportByModelId["lonely"],
+        )
     }
 
     @Test
@@ -353,9 +375,90 @@ class ModelsDevCatalogTest {
         }
         val catalog = ModelsDevCatalog(HttpClient(engine), FakeCache(), now = { 1_000_000L })
 
-        // Запись у провайдера хоста есть, но данных о входе нет (только имя) —
-        // это «нет данных»: консенсус по bare-имени подменять его не должен.
+        // Запись есть, но данных о входе нет (только имя) — это «нет данных»:
+        // тёзка из другого среза (third.lonely) её подменять не должна.
         assertNull(catalog.fileSupportForEndpoint("https://api.other.example/v1", "lonely"))
+        assertNull(catalog.fileSupportForEndpoint("https://unknown.example/v1", "other/lonely"))
+        // А bare-имя напрямую решает консенсус каталога — тут тёзка и есть цель.
+        assertEquals(
+            setOf("text", "video"),
+            catalog.fileSupportForEndpoint("https://unknown.example/v1", "lonely")?.inputModalities,
+        )
+    }
+
+    @Test
+    fun fileSupportForEndpoint_normalizesHostVendorAndIgnoresMalformedParts() = runBlocking {
+        val engine = MockEngine {
+            respond(lookupFixture, status = HttpStatusCode.OK, headers = headersOf("Content-Type", "application/json"))
+        }
+        val catalog = ModelsDevCatalog(HttpClient(engine), FakeCache(), now = { 1_000_000L })
+
+        // Хост эндпоинта и вендор модели сравниваются без учёта регистра.
+        assertEquals(
+            setOf("text", "image", "pdf"),
+            catalog.fileSupportForEndpoint("https://API.OPENAI.COM/v1", "gpt-5.4")?.inputModalities,
+        )
+        assertEquals(
+            setOf("text", "pdf"),
+            catalog.fileSupportForEndpoint("https://unknown.example/v1", "Vendor/doc-model")?.inputModalities,
+        )
+        // Кривые части слэшного id — без гаданий, цепочка кончена.
+        assertNull(catalog.fileSupportForEndpoint("https://unknown.example/v1", "/name"))
+        assertNull(catalog.fileSupportForEndpoint("https://unknown.example/v1", "vendor/"))
+        assertNull(catalog.fileSupportForEndpoint("https://unknown.example/v1", "vendor/name/extra"))
+        // Кривой/пустой baseUrl не рушит lookup: шаг хоста молча пропускается,
+        // bare-имя решает консенсус.
+        assertEquals(
+            setOf("text", "pdf"),
+            catalog.fileSupportForEndpoint("not a url", "doc-model")?.inputModalities,
+        )
+    }
+
+    @Test
+    fun fileSupportForEndpoint_missingVendorFetchesOnceAndBlocksNothing() = runBlocking {
+        var requests = 0
+        val engine = MockEngine {
+            requests += 1
+            respond(lookupFixture, status = HttpStatusCode.OK, headers = headersOf("Content-Type", "application/json"))
+        }
+        val catalog = ModelsDevCatalog(HttpClient(engine), FakeCache(), now = { 1_000_000L })
+
+        // Вендора нет в каталоге: проверка отсутствия — один fetch, дальше
+        // negative-кэш (иначе каждый lookup тратил бы 5 МБ и ставил backoff).
+        assertNull(catalog.fileSupportForEndpoint("https://unknown.example/v1", "no-such-vendor/model"))
+        assertNull(catalog.fileSupportForEndpoint("https://unknown.example/v1", "no-such-vendor/model"))
+        assertEquals(1, requests)
+
+        // Backoff после «ключа нет» не ставится: срезы известных провайдеров
+        // обновляются тем же телом (body cache) без новых скачиваний.
+        assertEquals(
+            setOf("text", "pdf"),
+            catalog.fileSupportForEndpoint("https://api.vendor.example/v1", "doc-model")?.inputModalities,
+        )
+        assertEquals(1, requests)
+    }
+
+    @Test
+    fun indexSnapshot_brokenBodyKeepsStaleIndex() = runBlocking {
+        val stale = ModelsDevIndexSnapshot(
+            updatedAtEpochMs = 0L,
+            providerKeyByHost = mapOf("api.vendor.example" to "vendor"),
+            supportByModelId = mapOf("doc-model" to ModelFileSupport(true, setOf("text"))),
+        )
+        var requests = 0
+        val engine = MockEngine {
+            requests += 1
+            respond("<html>oops</html>", status = HttpStatusCode.OK, headers = headersOf("Content-Type", "text/html"))
+        }
+        val cache = FakeCache(index = stale)
+        val catalog = ModelsDevCatalog(HttpClient(engine), cache, now = { ModelsDevCatalog.TTL_MS + 1_000L })
+
+        // Кривое тело с HTTP 200 — не «свежий пустой индекс», а сбой: stale жив.
+        assertEquals(
+            setOf("text"),
+            catalog.fileSupportForEndpoint("https://api.vendor.example/v1", "doc-model")?.inputModalities,
+        )
+        assertEquals(0, cache.indexWrites)
     }
 
     @Test
