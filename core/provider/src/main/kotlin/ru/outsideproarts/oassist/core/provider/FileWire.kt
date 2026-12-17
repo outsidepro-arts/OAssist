@@ -111,6 +111,7 @@ fun isAudioMime(mimeType: String): Boolean = normalizeFileMime(mimeType).startsW
  * («модель может не поддерживать X»), но никогда не блокируют доставку:
  * каталог community-источник и может ошибаться в сторону отказа.
  */
+@kotlinx.serialization.Serializable
 data class ModelFileSupport(
     /** Флаг `attachment` каталога; null — поля в каталоге нет. */
     val attachment: Boolean? = null,

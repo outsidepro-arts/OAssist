@@ -31,6 +31,7 @@ class ModelsDevCatalog(
     private val now: () -> Long = { System.currentTimeMillis() },
 ) {
     private val memory = mutableMapOf<String, ModelsDevSnapshot>()
+    private var index: ModelsDevIndexSnapshot? = null
     private val mutex = Mutex()
     private var lastFailureAtMs: Long? = null
 
@@ -49,10 +50,47 @@ class ModelsDevCatalog(
      */
     suspend fun fileSupportFor(providerKey: String, modelId: String): ModelFileSupport? {
         val snapshot = snapshotFor(providerKey) ?: return null
-        val attachment = snapshot.attachmentByModelId[modelId]
-        val modalities = snapshot.modalitiesByModelId[modelId].orEmpty()
-        if (attachment == null && modalities.isEmpty()) return null
-        return ModelFileSupport(attachment = attachment, inputModalities = modalities)
+        return snapshot.fileSupportIgnoringCase(modelId).second
+    }
+
+    /**
+     * Запись каталога для произвольного профиля (эндпоинт + id модели) —
+     * advisory для «Своего провайдера» и прямых провайдеров. Цепочка точности:
+     * 1. хост эндпоинта → провайдер каталога (его поле `api` либо известные
+     *    хосты прямых API) → точное имя модели в его срезе;
+     * 2. `vendor/name` → срез `vendor`, имя `name`;
+     * 3. bare-имя → согласованный факт по всем срезам каталога.
+     * Сопоставление имён — без учёта регистра (срезы различают регистр id).
+     * Первая НАЙДЕННАЯ запись решает: запись есть, а данных нет — молчим,
+     * дальше не гадаем. null — модель не найдена либо данных нет.
+     */
+    suspend fun fileSupportForEndpoint(baseUrl: String, modelId: String): ModelFileSupport? {
+        // 1. Хост эндпоинта → провайдер каталога → имя модели в его срезе.
+        providerKeyForHost(baseUrl)?.let { key ->
+            val snapshot = snapshotFor(key) ?: return@let
+            val (known, support) = snapshot.fileSupportIgnoringCase(modelId)
+            if (known) return support
+        }
+        // 2. `vendor/name` → срез вендора.
+        if ('/' in modelId) {
+            val vendor = modelId.substringBefore('/')
+            val name = modelId.substringAfter('/')
+            val snapshot = snapshotFor(vendor) ?: return null
+            val (known, support) = snapshot.fileSupportIgnoringCase(name)
+            if (known) return support
+        }
+        // 3. Bare-имя → консенсус по каталогу; расхождения срезов — молчим.
+        val index = indexSnapshot() ?: return null
+        val normalized = modelId.lowercase()
+        if (normalized in index.conflictedModelIds) return null
+        return index.supportByModelId[normalized]
+    }
+
+    /** Ключ провайдера каталога по хосту эндпоинта: `api`-поле каталога, затем известные хосты. */
+    private suspend fun providerKeyForHost(baseUrl: String): String? {
+        val host = runCatching { java.net.URI(baseUrl).host?.lowercase() }.getOrNull() ?: return null
+        if (host.isBlank()) return null
+        return indexSnapshot()?.providerKeyByHost?.get(host) ?: KNOWN_PROVIDER_HOSTS[host]
     }
 
     suspend fun snapshotFor(providerKey: String): ModelsDevSnapshot? = mutex.withLock {
@@ -76,10 +114,10 @@ class ModelsDevCatalog(
     }
 
     private suspend fun fetchSnapshot(providerKey: String): ModelsDevSnapshot? {
-        val body = withTimeoutOrNull(FETCH_TIMEOUT_MS) {
-            runCatching { http.get(API_URL).bodyAsText() }.getOrNull()
-        } ?: return null
+        val body = fetchBody() ?: return null
         val slice = extractSlice(body, providerKey) ?: return null
+        // Тот же api.json — обновляем и глобальный индекс, если он протух.
+        refreshIndexLocked(body)
         return ModelsDevSnapshot(
             updatedAtEpochMs = now(),
             npmByModelId = slice.npmByModelId,
@@ -87,6 +125,45 @@ class ModelsDevCatalog(
             attachmentByModelId = slice.attachmentByModelId,
             modalitiesByModelId = slice.modalitiesByModelId,
         )
+    }
+
+    private suspend fun fetchBody(): String? = withTimeoutOrNull(FETCH_TIMEOUT_MS) {
+        runCatching { http.get(API_URL).bodyAsText() }.getOrNull()
+    }
+
+    /** Строит глобальный индекс из уже полученного тела; вызывается под захватом [mutex]. */
+    private suspend fun refreshIndexLocked(body: String) {
+        val cached = index ?: cache.readIndex()
+        if (cached != null && now() - cached.updatedAtEpochMs < TTL_MS) return
+        val built = extractIndex(body).copy(updatedAtEpochMs = now())
+        cache.writeIndex(built)
+        index = built
+    }
+
+    /**
+     * Глобальный индекс каталога (хосты эндпоинтов, консенсус bare-имён).
+     * Протухший — обновляется тем же api.json, что и срезы; при отказе сети —
+     * stale-индекс или null (lookup молчит).
+     */
+    private suspend fun indexSnapshot(): ModelsDevIndexSnapshot? = mutex.withLock {
+        val cached = index ?: cache.readIndex()
+        if (cached != null && now() - cached.updatedAtEpochMs < TTL_MS) {
+            index = cached
+            return@withLock cached
+        }
+        val failedAt = lastFailureAtMs
+        if (failedAt != null && now() - failedAt < FAILURE_BACKOFF_MS) {
+            return@withLock cached?.also { index = it }
+        }
+        val body = fetchBody()
+        if (body == null) {
+            lastFailureAtMs = now()
+            return@withLock cached?.also { index = it }
+        }
+        val built = extractIndex(body).copy(updatedAtEpochMs = now())
+        cache.writeIndex(built)
+        index = built
+        built
     }
 
     /** Срез одного провайдера из `api.json`; [extractSlice] за схемой полей. */
@@ -135,8 +212,94 @@ class ModelsDevCatalog(
             }
             return CatalogSlice(npm, names, attachment, modalities)
         }
+
+        /**
+         * Глобальный индекс из тела `api.json`: хосты эндпоинтов провайдеров
+         * (их поле `api`) и согласованная поддержка входа по bare-именам моделей
+         * (id без `/` — агрегаторные `vendor/name` решает срез вендора).
+         * Расхождения срезов по одной модели — в `conflictedModelIds`: для них
+         * lookup молчит. Фактов у модели нет — записи не создаются.
+         */
+        internal fun extractIndex(body: String): ModelsDevIndexSnapshot {
+            val root = runCatching { ProviderJson.parseToJsonElement(body).jsonObject }.getOrNull()
+                ?: return ModelsDevIndexSnapshot()
+            val hosts = mutableMapOf<String, String>()
+            val support = mutableMapOf<String, ModelFileSupport>()
+            val conflicted = mutableSetOf<String>()
+            for ((providerKey, value) in root) {
+                val provider = value as? JsonObject ?: continue
+                val api = (provider["api"] as? JsonPrimitive)?.content
+                if (!api.isNullOrBlank()) {
+                    val host = runCatching { java.net.URI(api).host?.lowercase() }.getOrNull()
+                    if (!host.isNullOrBlank()) hosts[host] = providerKey
+                }
+                val models = provider["models"] as? JsonObject ?: continue
+                for ((id, raw) in models) {
+                    val model = raw as? JsonObject ?: continue
+                    val normalized = id.lowercase()
+                    if ('/' in normalized || normalized in conflicted) continue
+                    val attachment = (model["attachment"] as? JsonPrimitive)?.booleanOrNull
+                    val input = (model["modalities"] as? JsonObject)?.get("input") as? JsonArray
+                    val inputSet = input.orEmpty()
+                        .mapNotNull { runCatching { (it as? JsonPrimitive)?.content }.getOrNull() }
+                        .toSet()
+                    if (attachment == null && inputSet.isEmpty()) continue
+                    val fact = ModelFileSupport(attachment = attachment, inputModalities = inputSet)
+                    val existing = support[normalized]
+                    when {
+                        existing == null -> support[normalized] = fact
+                        existing != fact -> {
+                            support.remove(normalized)
+                            conflicted += normalized
+                        }
+                    }
+                }
+            }
+            return ModelsDevIndexSnapshot(
+                providerKeyByHost = hosts,
+                supportByModelId = support,
+                conflictedModelIds = conflicted,
+            )
+        }
     }
 }
+
+/**
+ * Факты модели из среза каталога: (запись найдена, заявленная поддержка входа).
+ * Идентификаторы сравниваются без учёта регистра — срезы провайдеров хранят
+ * их в разных регистрах (`Beam-…` против `beam-…`). Найденная запись без
+ * данных о входе — null-поддержка: это «нет данных», не «нет поддержки».
+ */
+private fun ModelsDevSnapshot.fileSupportIgnoringCase(modelId: String): Pair<Boolean, ModelFileSupport?> {
+    val key = attachmentByModelId.keys.find { it.equals(modelId, ignoreCase = true) }
+        ?: modalitiesByModelId.keys.find { it.equals(modelId, ignoreCase = true) }
+        ?: npmByModelId.keys.find { it.equals(modelId, ignoreCase = true) }
+        ?: nameByModelId.keys.find { it.equals(modelId, ignoreCase = true) }
+        ?: return false to null
+    val attachment = attachmentByModelId[key]
+    val modalities = modalitiesByModelId[key].orEmpty()
+    val support = if (attachment == null && modalities.isEmpty()) {
+        null
+    } else {
+        ModelFileSupport(attachment = attachment, inputModalities = modalities)
+    }
+    return true to support
+}
+
+/**
+ * Хосты прямых API, чьи записи каталога models.dev не имеют поля `api`
+ * (проверено по api.json: openai, anthropic, google, xai, mistral, groq,
+ * cerebras) — сопоставление для «Своего провайдера» с прямым baseUrl.
+ */
+private val KNOWN_PROVIDER_HOSTS: Map<String, String> = mapOf(
+    "api.openai.com" to "openai",
+    "api.anthropic.com" to "anthropic",
+    "generativelanguage.googleapis.com" to "google",
+    "api.x.ai" to "xai",
+    "api.mistral.ai" to "mistral",
+    "api.groq.com" to "groq",
+    "api.cerebras.ai" to "cerebras",
+)
 
 /** Файловый кэш срезов: `<dir>/<providerKey>.json` (device-protected storage). */
 class FileModelsDevCache(private val dir: File) : ModelsDevCache {
@@ -158,5 +321,26 @@ class FileModelsDevCache(private val dir: File) : ModelsDevCache {
         }
     }
 
+    override suspend fun readIndex(): ModelsDevIndexSnapshot? {
+        val file = File(dir, INDEX_FILE)
+        if (!file.isFile) return null
+        return runCatching {
+            ProviderJson.decodeFromString(ModelsDevIndexSnapshot.serializer(), file.readText())
+        }.getOrNull()
+    }
+
+    override suspend fun writeIndex(snapshot: ModelsDevIndexSnapshot) {
+        runCatching {
+            dir.mkdirs()
+            File(dir, INDEX_FILE).writeText(
+                ProviderJson.encodeToString(ModelsDevIndexSnapshot.serializer(), snapshot),
+            )
+        }
+    }
+
     private fun fileFor(providerKey: String): File = File(dir, "$providerKey.json")
+
+    private companion object {
+        const val INDEX_FILE = "catalog-index.json"
+    }
 }

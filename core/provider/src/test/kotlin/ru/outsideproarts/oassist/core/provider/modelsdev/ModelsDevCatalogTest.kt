@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import ru.outsideproarts.oassist.core.provider.ModelFileSupport
 import ru.outsideproarts.oassist.core.provider.opencode.catalogKey
 
 class ModelsDevCatalogTest {
@@ -251,6 +252,126 @@ class ModelsDevCatalogTest {
         // Модель без полей catalog и неизвестные модели — «нет данных», не «нет поддержки».
         assertNull(catalog.fileSupportFor("opencode", "glm-5.3"))
         assertNull(catalog.fileSupportFor("opencode", "missing-model"))
+    }
+
+    private val lookupFixture = """
+        {
+          "vendor": {
+            "api": "https://api.vendor.example/v1",
+            "models": {
+              "Beam-1.0-501B-A23B": {"attachment": true, "modalities": {"input": ["text"]}},
+              "doc-model": {"attachment": true, "modalities": {"input": ["text", "pdf"]}}
+            }
+          },
+          "openai": {
+            "models": {
+              "gpt-5.4": {"attachment": true, "modalities": {"input": ["text", "image", "pdf"]}}
+            }
+          },
+          "other": {
+            "api": "https://api.other.example/v1",
+            "models": {
+              "doc-model": {"attachment": true, "modalities": {"input": ["text", "pdf"]}},
+              "clash": {"attachment": true, "modalities": {"input": ["text"]}},
+              "lonely": {"name": "Lonely"}
+            }
+          },
+          "third": {
+            "models": {
+              "clash": {"attachment": false, "modalities": {"input": ["text"]}}
+            }
+          }
+        }
+    """.trimIndent()
+
+    @Test
+    fun extractIndex_buildsHostsAndConsensus() {
+        val index = ModelsDevCatalog.extractIndex(lookupFixture)
+
+        // Хосты — из полей `api` провайдеров.
+        assertEquals("vendor", index.providerKeyByHost["api.vendor.example"])
+        assertEquals("other", index.providerKeyByHost["api.other.example"])
+        assertNull(index.providerKeyByHost["api.openai.com"])
+        // Согласованные факты: одинаковые записи двух срезов сходятся.
+        assertEquals(
+            ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf")),
+            index.supportByModelId["doc-model"],
+        )
+        assertEquals(
+            ModelFileSupport(attachment = true, inputModalities = setOf("text", "image", "pdf")),
+            index.supportByModelId["gpt-5.4"],
+        )
+        // Идентификаторы нормализуются к нижнему регистру.
+        assertEquals(setOf("text"), index.supportByModelId["beam-1.0-501b-a23b"]?.inputModalities)
+        // Расходящиеся срезы — конфликт, записи нет; без фактов — записи нет.
+        assertEquals(setOf("clash"), index.conflictedModelIds)
+        assertNull(index.supportByModelId["clash"])
+        assertNull(index.supportByModelId["lonely"])
+    }
+
+    @Test
+    fun fileSupportForEndpoint_resolvesHostVendorAndBare() = runBlocking {
+        val engine = MockEngine {
+            respond(lookupFixture, status = HttpStatusCode.OK, headers = headersOf("Content-Type", "application/json"))
+        }
+        val catalog = ModelsDevCatalog(HttpClient(engine), FakeCache(), now = { 1_000_000L })
+
+        // Шаг 1: хост из `api`-поля → срез провайдера → имя модели (регистр не важен).
+        assertEquals(
+            setOf("text"),
+            catalog.fileSupportForEndpoint("https://api.vendor.example/v1", "beam-1.0-501b-a23b")?.inputModalities,
+        )
+        assertEquals(
+            setOf("text"),
+            catalog.fileSupportForEndpoint("https://api.vendor.example/v1", "Beam-1.0-501B-A23B")?.inputModalities,
+        )
+        // Шаг 1b: прямой API без `api`-поля каталога — известная таблица хостов.
+        assertEquals(
+            setOf("text", "image", "pdf"),
+            catalog.fileSupportForEndpoint("https://api.openai.com/v1", "gpt-5.4")?.inputModalities,
+        )
+        // Шаг 2: `vendor/name` → срез вендора.
+        assertEquals(
+            setOf("text", "pdf"),
+            catalog.fileSupportForEndpoint("https://unknown.example/v1", "vendor/doc-model")?.inputModalities,
+        )
+        // Шаг 3: bare-имя → консенсус по каталогу.
+        assertEquals(
+            setOf("text", "pdf"),
+            catalog.fileSupportForEndpoint("https://unknown.example/v1", "doc-model")?.inputModalities,
+        )
+        // Конфликт срезов и неизвестные модели — молчим.
+        assertNull(catalog.fileSupportForEndpoint("https://unknown.example/v1", "clash"))
+        assertNull(catalog.fileSupportForEndpoint("https://unknown.example/v1", "vendor/clash"))
+        assertNull(catalog.fileSupportForEndpoint("https://unknown.example/v1", "no-such-model"))
+    }
+
+    @Test
+    fun fileSupportForEndpoint_recordWithoutDataStopsChain() = runBlocking {
+        val engine = MockEngine {
+            respond(lookupFixture, status = HttpStatusCode.OK, headers = headersOf("Content-Type", "application/json"))
+        }
+        val catalog = ModelsDevCatalog(HttpClient(engine), FakeCache(), now = { 1_000_000L })
+
+        // Запись у провайдера хоста есть, но данных о входе нет (только имя) —
+        // это «нет данных»: консенсус по bare-имени подменять его не должен.
+        assertNull(catalog.fileSupportForEndpoint("https://api.other.example/v1", "lonely"))
+    }
+
+    @Test
+    fun fileCache_indexRoundTrips() = runTest {
+        val cache = FileModelsDevCache(tmp.root)
+        val index = ModelsDevIndexSnapshot(
+            updatedAtEpochMs = 7L,
+            providerKeyByHost = mapOf("api.vendor.example" to "vendor"),
+            supportByModelId = mapOf("doc-model" to ModelFileSupport(true, setOf("text"))),
+            conflictedModelIds = setOf("clash"),
+        )
+
+        cache.writeIndex(index)
+        val read = cache.readIndex()
+
+        assertEquals(index, read)
     }
 
     @Test
