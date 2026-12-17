@@ -123,7 +123,8 @@ fun ModelProtocol.supportsFileMime(mimeType: String): Boolean {
  * это различие важно:
  * - Gemini: 100 МБ на запрос inline-данных — это **тело запроса** (base64
  *   включён, блог Google 2026-01: «payload size for inline data … (base64
- *   encoded)»), т.е. ~75 МБ сырых данных; PDF — 50 МБ там же;
+ *   encoded)»), т.е. ~75 МБ сырых данных; PDF — 50 МБ **на файл** (гайд
+ *   document processing: «Up to 50 MB per file … the full uploaded file»);
  * - OpenAI (chat completions и responses): 50 МБ **на файл** и 50 МБ суммарно
  *   на все файлы запроса, аудио wav/mp3 — 25 МБ (это размеры самих файлов);
  * - Anthropic: тело запроса — 128 МБ (включая base64), PDF ограничивается
@@ -164,7 +165,8 @@ fun ModelProtocol.fileWireLimits(): FileWireLimits = when (this) {
     ModelProtocol.GEMINI_GENERATE -> FileWireLimits(
         // 100 МБ тела запроса − резерв (4 МБ) под текст и образы.
         maxFileBytes = rawBytesOf(100 * MB) - 4 * MB,
-        maxPdfBytes = rawBytesOf(50 * MB),
+        // PDF ограничен размером самого файла (50 МБ), а не тела запроса.
+        maxPdfBytes = 50 * MB,
         maxAudioBytes = rawBytesOf(100 * MB) - 4 * MB,
         maxTotalBytes = rawBytesOf(100 * MB) - 4 * MB,
     )

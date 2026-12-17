@@ -211,7 +211,12 @@ private fun stableUserHead(content: String): String {
 private fun stripRemovalNotes(text: String): String =
     text.lines().dropLastWhile { it.trim().matches(REMOVAL_NOTE_LINE) }.joinToString("\n")
 
-private val REMOVAL_NOTE_LINE = Regex("""\[[^\[\]]*(удалено|не передан[оы])[^\[\]]*]""")
+/**
+ * Строка-заметка бюджетов: только словарь заметок приложения («вложение/
+ * изображение/голосовое сообщение … удалено/не передано»), чтобы не счесть
+ * заметкой пользовательский текст и не сломать различение диалогов по ключу.
+ */
+private val REMOVAL_NOTE_LINE = Regex("""\[(вложени|изображени|голосов)[^\[\]]*(удалено|не передан[оы])[^\[\]]*]""")
 
 /**
  * Резолв секретов профиля: plaintext только в [ProviderAuth] (CharArray),

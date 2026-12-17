@@ -66,6 +66,11 @@ class DialogKeyTest {
         assertEquals(clean, noted)
         // А содержательное продолжение вопроса ключ меняет.
         assertNotEquals(clean, dialogKey(listOf(system, ChatMessage(ChatRole.USER, historyEnvelope("привет, продолжение")))))
+        // Пользовательская строка в скобках — не заметка бюджета: ключи различаются.
+        assertNotEquals(
+            clean,
+            dialogKey(listOf(system, ChatMessage(ChatRole.USER, historyEnvelope("привет\\n[спецификация обновлена]")))),
+        )
     }
 
     @Test

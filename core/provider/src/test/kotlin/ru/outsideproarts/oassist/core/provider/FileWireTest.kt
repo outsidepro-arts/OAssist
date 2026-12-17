@@ -82,10 +82,10 @@ class FileWireTest {
         val mb = 1024 * 1024
 
         // Gemini: лимит 100 МБ — на тело запроса с base64 (≈75 МБ сырых данных)
-        // минус резерв под текст и образы; PDF — 50 МБ тела (≈37 МБ сырых).
+        // минус резерв под текст и образы; PDF ограничен размером файла (50 МБ).
         val gemini = ModelProtocol.GEMINI_GENERATE.fileWireLimits()
         assertEquals(75 * mb - 4 * mb, gemini.maxFileBytes)
-        assertEquals(50 * mb / 4 * 3, gemini.maxPdfBytes)
+        assertEquals(50 * mb, gemini.maxPdfBytes)
         assertEquals(gemini.maxFileBytes, gemini.maxTotalBytes)
         assertTrue(gemini.maxTotalBytes <= gemini.maxFileBytes)
 
