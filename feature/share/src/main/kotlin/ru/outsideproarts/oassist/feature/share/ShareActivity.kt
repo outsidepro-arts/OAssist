@@ -77,6 +77,7 @@ import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.model.ModelUserInput
 import ru.outsideproarts.oassist.core.model.StoredTurn
 import ru.outsideproarts.oassist.core.provider.ImageCodec
+import ru.outsideproarts.oassist.core.provider.declaredVideo
 import ru.outsideproarts.oassist.core.provider.deliversFileMime
 import ru.outsideproarts.oassist.core.provider.fileAdvisory
 import ru.outsideproarts.oassist.core.provider.fileWireLimits
@@ -523,7 +524,7 @@ internal fun sharedFileProblems(
             file.unavailable != null -> file.unavailable
             file.text != null -> null
             part == null -> SharedFileUnavailable.UNREADABLE
-            limits == null || !protocol.deliversFileMime(file.mimeType, declared) -> null
+            limits == null || !protocol.deliversFileMime(file.mimeType, declared.declaredVideo()) -> null
             else -> {
                 val maxBytes = limits.maxBytesFor(file.mimeType).toLong()
                 when {
@@ -1465,7 +1466,8 @@ internal fun fileContentSkipped(
     problem: SharedFileUnavailable?,
     declared: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
 ): Boolean = problem != null ||
-    (file != null && file.part != null && protocol != null && !protocol.deliversFileMime(file.mimeType, declared))
+    (file != null && file.part != null && protocol != null &&
+        !protocol.deliversFileMime(file.mimeType, declared.declaredVideo()))
 
 /**
  * Advisory каталога моделей — только для файлов, которые реально уедут

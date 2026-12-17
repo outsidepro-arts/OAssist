@@ -118,6 +118,12 @@ data class ModelFileSupport(
     val attachment: Boolean? = null,
     /** `modalities.input` каталога (`text`/`image`/`pdf`/`video`/`audio`); пусто — данных нет. */
     val inputModalities: Set<String> = emptySet(),
+    /**
+     * Факт из листинга самого провайдера (его `/models`), а не community-каталога.
+     * Только такие факты открывают доставку вне проводной матрицы (видео через
+     * `video_url`): данными каталога предупреждаем, но не гадаем.
+     */
+    val fromProviderListing: Boolean = false,
 )
 
 /** Категория файла в терминах входных модальностей каталога models.dev. */
@@ -183,7 +189,11 @@ fun ModelFileSupport?.imagesAdvisory(): ModelFileAdvisory? = fileAdvisory("image
 fun ModelInfo.declaredFileSupport(): ModelFileSupport? {
     val modalities = inputModalities ?: return null
     if (modalities.isEmpty()) return null
-    return ModelFileSupport(attachment = "file" in modalities, inputModalities = modalities)
+    return ModelFileSupport(
+        attachment = "file" in modalities,
+        inputModalities = modalities,
+        fromProviderListing = true,
+    )
 }
 
 /** Принимает ли протокол данный MIME байтами; false — файл уходит модель заметкой. */
@@ -206,10 +216,22 @@ fun ModelProtocol.supportsFileMime(mimeType: String): Boolean {
  * агрегаторов (живой тест Polza, 2026-12: base64 MP4 принят и обработан).
  * Не заявлено — честная недоставка, не гадание.
  */
-fun ModelProtocol.deliversFileMime(mimeType: String, declared: ModelFileSupport?): Boolean =
-    deliversFileMime(mimeType, videoDeclared = declared?.inputModalities?.contains("video") == true)
+/**
+ * Заявленная моделью поддержка видео, достаточная для доставки вне проводной
+ * матрицы (`video_url`-часть chat/completions): только факт из листинга самого
+ * провайдера, не community-каталога (см. [ModelFileSupport.fromProviderListing]).
+ */
+fun ModelFileSupport?.declaredVideo(): Boolean =
+    this?.fromProviderListing == true && "video" in inputModalities
 
-/** [deliversFileMime] с фактом «модель заявила видео» (листинг провайдера). */
+/**
+ * Уезжает ли файл байтами реально: проводная матрица [supportsFileMime] плюс
+ * заявленное провайдером видео ([declaredVideo]). Видео увозят gemini-провод и
+ * chat/completions тех шлюзов, чья модель заявила видео в своём листинге: их
+ * `video_url`-часть с data URI — де-факто расширение агрегаторов (живой тест
+ * Polza, 2026-12: base64 MP4 принят и обработан). Не заявлено — честная
+ * недоставка, не гадание: правило одно для панели, бюджета и маппера.
+ */
 fun ModelProtocol.deliversFileMime(mimeType: String, videoDeclared: Boolean): Boolean {
     if (supportsFileMime(mimeType)) return true
     return this == ModelProtocol.OPENAI_COMPLETIONS && isVideoMime(mimeType) && videoDeclared
@@ -291,7 +313,7 @@ fun ModelProtocol.fileWireLimits(): FileWireLimits = when (this) {
 fun filesUnsupportedNote(dropped: List<FilePart>): String =
     dropped.joinToString("") { file ->
         val reason = when {
-            isVideoMime(file.mimeType) -> "интерфейс выбранного провайдера не принимает видео"
+            isVideoMime(file.mimeType) -> "модель не заявила поддержку видео"
             isAudioMime(file.mimeType) -> "интерфейс выбранного провайдера не принимает аудио"
             else -> "формат не поддерживается выбранной моделью"
         }

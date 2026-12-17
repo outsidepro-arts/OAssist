@@ -33,7 +33,7 @@
     <string name="share_file_skip_too_many">Content will not be sent: the file count limit is exceeded</string>
     <string name="share_file_skip_unreadable">Content will not be sent: the file could not be read</string>
     <string name="share_file_skip_unsupported_model">Content will not be sent: the selected model does not support this format</string>
-    <string name="share_file_skip_video_unsupported">Content will not be sent: the selected provider\'s interface does not accept video</string>
+    <string name="share_file_skip_video_unsupported">Content will not be sent: the model has no declared video support</string>
     <string name="share_file_skip_audio_unsupported">Content will not be sent: the selected provider\'s interface does not accept audio</string>
     <string name="share_file_model_video_advisory">Content will be sent, but the model catalog does not declare video support for the selected model</string>
     <string name="share_file_model_audio_advisory">Content will be sent, but the model catalog does not declare audio support for the selected model</string>

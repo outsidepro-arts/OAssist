@@ -1124,9 +1124,14 @@ class ShareSessionViewModelTest {
 
     @Test fun videoDeliveryFollowsDeclaredModalitiesInPanelToo() {
         val video = SharedFile("clip.mp4", "video/mp4", part = FilePart("clip.mp4", "video/mp4", "AAAA"))
-        val declaredVideo = ModelFileSupport(attachment = true, inputModalities = setOf("text", "video"))
+        val declaredVideo = ModelFileSupport(
+            attachment = true, inputModalities = setOf("text", "video"), fromProviderListing = true,
+        )
+        // Факт только из community-каталога — предупреждение остаётся, доставку
+        // не открывает (панель и маппер обязаны сходиться).
+        val catalogSaysVideo = ModelFileSupport(attachment = true, inputModalities = setOf("text", "video"))
 
-        // Модель заявила видео (листинг провайдера) — видео уезжает video_url-частью:
+        // Модель заявила видео в листинге провайдера — видео уезжает video_url-частью:
         // панель не обещает недоставку, бюджет его считает, advisory молчит.
         assertEquals(
             listOf(null),
@@ -1134,6 +1139,13 @@ class ShareSessionViewModelTest {
         )
         assertNull(fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS, null, null, declaredVideo))
         assertNull(fileModelAdvisory(video, ModelProtocol.OPENAI_COMPLETIONS, null, declaredVideo))
+
+        // Каталог заявил, листинг нет — видео не уезжает: честная недоставка.
+        assertEquals(
+            R.string.share_file_skip_video_unsupported,
+            fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS, null, null, catalogSaysVideo),
+        )
+        assertTrue(fileContentSkipped(video, ModelProtocol.OPENAI_COMPLETIONS, null, catalogSaysVideo))
 
         // Не заявила — прежняя честная недоставка проводом.
         assertEquals(

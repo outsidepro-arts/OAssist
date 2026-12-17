@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.outsideproarts.oassist.core.model.ChatMessage
@@ -181,6 +182,77 @@ class AgentLoopFilesTest {
         // Причина честно «формат», не «размер».
         assertTrue(retry.any { it.content.contains(FILE_REJECTED_FORMAT_NOTE.trim()) })
         assertTrue(retry.none { it.content.contains(FILE_REJECTED_NOTE.trim()) })
+    }
+
+    @Test
+    fun declaredVideoSpendsRequestBudgetWithTheRest() {
+        val mb = 1024 * 1024L
+        val video = FilePart("clip.mp4", "video/mp4", filePath = "/tmp/clip.mp4", sizeBytes = 30 * mb)
+        val pdf = FilePart("doc.pdf", "application/pdf", filePath = "/tmp/doc.pdf", sizeBytes = 30 * mb)
+        val message = ChatMessage(ChatRole.USER, "вопрос", files = listOf(video, pdf))
+
+        // OpenAI: 50 МБ суммарно. Видео, уезжающее video_url-частью, тратит бюджет
+        // наравне с PDF: невлезшее режется с заметкой, а не уходит «сверх» в отказ 413.
+        val budgeted = enforceFileBudget(listOf(message), 0, ru.outsideproarts.oassist.core.model.ModelProtocol.OPENAI_COMPLETIONS, videoDeclared = true)
+        assertEquals(1, budgeted.single().files.size)
+        assertEquals("clip.mp4", budgeted.single().files.single().name)
+        assertTrue(budgeted.single().content.contains(FILE_REMOVED_NOTE.trim()))
+
+        // Без заявления видео вне доставки — бюджет его не считает и не режет:
+        // файл остаётся в запросе, его вырежет маппер со своей заметкой.
+        val undeclared = enforceFileBudget(listOf(message), 0, ru.outsideproarts.oassist.core.model.ModelProtocol.OPENAI_COMPLETIONS, videoDeclared = false)
+        assertEquals(listOf("clip.mp4", "doc.pdf"), undeclared.single().files.map { it.name })
+        assertFalse(undeclared.single().content.contains(FILE_REMOVED_NOTE.trim()))
+    }
+
+    /** Отказы мимо размера/формата вложений (rate-limit, content-length) вложения не снимают. */
+    @Test
+    fun unrelatedRejectsDoNotDropAttachments() = runTest {
+        // 429 — легитимный сетевой повтор (rate-limit) с теми же вложениями.
+        val rateLimited = object : ModelClient {
+            val seenMessages = mutableListOf<List<ChatMessage>>()
+            override suspend fun fetchModels(): List<ModelInfo> = emptyList()
+            override fun chatCompletionStream(
+                modelId: String,
+                messages: List<ChatMessage>,
+                tools: List<ToolSchemaDto>,
+                reasoningEnabled: Boolean,
+            ): Flow<ChatChunk> {
+                seenMessages.add(messages)
+                return flow {
+                    throw ru.outsideproarts.oassist.core.provider.ProviderError.Http(429, "rate limit reached for image_url requests")
+                }
+            }
+        }
+        runCatching {
+            AgentLoop(rateLimited).stream("m", null, emptyList(), "вопрос", files = listOf(filePart("clip.mp4", 10))).toList()
+        }
+        assertTrue(rateLimited.seenMessages.isNotEmpty())
+        assertTrue(rateLimited.seenMessages.all { m -> m.any { it.files.isNotEmpty() } })
+
+        // «Invalid content length» — ни размер, ни формат вложений: повтора
+        // без вложений нет, ошибка пробрасывается.
+        val badLength = object : ModelClient {
+            val seenMessages = mutableListOf<List<ChatMessage>>()
+            override suspend fun fetchModels(): List<ModelInfo> = emptyList()
+            override fun chatCompletionStream(
+                modelId: String,
+                messages: List<ChatMessage>,
+                tools: List<ToolSchemaDto>,
+                reasoningEnabled: Boolean,
+            ): Flow<ChatChunk> {
+                seenMessages.add(messages)
+                return flow {
+                    throw ru.outsideproarts.oassist.core.provider.ProviderError.Http(400, "invalid content length exceeded")
+                }
+            }
+        }
+        val failure = runCatching {
+            AgentLoop(badLength).stream("m", null, emptyList(), "вопрос", files = listOf(filePart("clip.mp4", 10))).toList()
+        }.exceptionOrNull()
+
+        assertTrue(failure is ru.outsideproarts.oassist.core.provider.ProviderError.Http)
+        assertEquals(1, badLength.seenMessages.size)
     }
 
     @Test

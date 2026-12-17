@@ -176,7 +176,8 @@ class ModelCatalogFetcherTest {
                    "architecture":{"input_modalities":["text","image","video","file","audio"],"output_modalities":["text"]},
                    "top_provider":{"supported_parameters":["tools","reasoning","temperature"]},
                    "endpoints":["/api/v1/chat/completions"]},
-                  {"id":"openai/gpt-4o","object":"model","name":"GPT-4o","type":"chat"}
+                  {"id":"openai/gpt-4o","object":"model","name":"GPT-4o","type":"chat",
+                   "endpoints":[{"path":"/api/v1/chat/completions"}]}
                 ]}
                 """.trimIndent(),
                 headers = headersOf("Content-Type", "application/json"),

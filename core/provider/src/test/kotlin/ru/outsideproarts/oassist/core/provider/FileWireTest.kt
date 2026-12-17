@@ -118,11 +118,11 @@ class FileWireTest {
 
     @Test
     fun unsupportedNoteNamesFileAndReason() {
-        // Видео недоставимо проводом — честная причина про интерфейс провайдера, не про модель.
+        // Видео недоставимо — честная причина про незаявленную моделью поддержку.
         val videoNote = filesUnsupportedNote(listOf(FilePart("clip.mp4", "video/mpeg", "AAAA")))
         assertTrue(videoNote.contains("clip.mp4"))
         assertTrue(videoNote.contains("video/mpeg"))
-        assertTrue(videoNote.contains("не принимает видео"))
+        assertTrue(videoNote.contains("не заявила поддержку видео"))
 
         // Аудио в Anthropic-проводе — своя причина.
         val audioNote = filesUnsupportedNote(listOf(FilePart("note.mp3", "audio/mpeg", "AAAA")))
@@ -132,7 +132,6 @@ class FileWireTest {
         val otherNote = filesUnsupportedNote(listOf(FilePart("arc.zip", "application/zip", "AAAA")))
         assertTrue(otherNote.contains("формат не поддерживается выбранной моделью"))
     }
-
     @Test
     fun advisoryFlagsOnlyUndeclaredModalities() {
         val multimodal = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image", "pdf"))
@@ -196,15 +195,23 @@ class FileWireTest {
 
     @Test
     fun providerListingFactsMapToFileSupport() {
-        // Поле `file` листинга — файловые вложения; набор модальностей проходит как есть.
+        // Поле `file` листинга — файловые вложения; набор модальностей проходит
+        // как есть; факт помечен как листинг провайдера (им открывается доставка видео).
         val gemini = ModelInfo("google/gemini-3.8-flash", inputModalities = setOf("text", "image", "video", "file", "audio"))
         assertEquals(
-            ModelFileSupport(attachment = true, inputModalities = setOf("text", "image", "video", "file", "audio")),
+            ModelFileSupport(
+                attachment = true,
+                inputModalities = setOf("text", "image", "video", "file", "audio"),
+                fromProviderListing = true,
+            ),
             gemini.declaredFileSupport(),
         )
         // Модель без файловых вложений; листинг без фактов — «нет данных».
         val textOnly = ModelInfo("m", inputModalities = setOf("text"))
-        assertEquals(ModelFileSupport(attachment = false, inputModalities = setOf("text")), textOnly.declaredFileSupport())
+        assertEquals(
+            ModelFileSupport(attachment = false, inputModalities = setOf("text"), fromProviderListing = true),
+            textOnly.declaredFileSupport(),
+        )
         assertNull(ModelInfo("m").declaredFileSupport())
         assertNull(ModelInfo("m", inputModalities = emptySet()).declaredFileSupport())
 
@@ -217,21 +224,29 @@ class FileWireTest {
     }
 
     @Test
-    fun videoDeliveryFollowsDeclaredModalitiesBeyondWireMatrix() {
-        // Gemini-провод увозит видео сам; остальным нужна заявленная моделью
-        // поддержка (листинг провайдера) — тогда chat/completions получает
-        // video_url-часть (де-факто расширение агрегаторов).
-        val videoDeclared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "video"))
-        val noVideo = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"))
-        assertTrue(ModelProtocol.GEMINI_GENERATE.deliversFileMime("video/mp4", null as ModelFileSupport?))
-        assertTrue(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", videoDeclared))
-        assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", noVideo))
-        assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", null as ModelFileSupport?))
+    fun videoDeliveryFollowsProviderListingOnly() {
+        // Gemini-провод увозит видео сам; chat/completions агрегаторов — только
+        // по факту ЛИСТИНГА провайдера: данными community-каталога предупреждаем,
+        // но не гадаем (маппер эмитит video_url ровно по тому же факту).
+        val listed = ModelFileSupport(attachment = true, inputModalities = setOf("text", "video"), fromProviderListing = true)
+        val catalogOnly = ModelFileSupport(attachment = true, inputModalities = setOf("text", "video"))
+        val noVideo = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"), fromProviderListing = true)
+
+        assertTrue(listed.declaredVideo())
+        assertFalse(catalogOnly.declaredVideo())
+        assertFalse(noVideo.declaredVideo())
+        assertFalse((null as ModelFileSupport?).declaredVideo())
+
+        assertTrue(ModelProtocol.GEMINI_GENERATE.deliversFileMime("video/mp4", false))
+        assertTrue(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", listed.declaredVideo()))
+        // Факт только из каталога — доставку не открывает, панель и маппер согласованы.
+        assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", catalogOnly.declaredVideo()))
+        assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", noVideo.declaredVideo()))
         // Responses-провод не проверен живьём — честно не обещаем.
-        assertFalse(ModelProtocol.OPENAI_RESPONSES.deliversFileMime("video/mp4", videoDeclared))
+        assertFalse(ModelProtocol.OPENAI_RESPONSES.deliversFileMime("video/mp4", listed.declaredVideo()))
         // Невидео ведёт себя как проводная матрица.
-        assertTrue(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("application/pdf", noVideo))
-        assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("application/zip", videoDeclared))
+        assertTrue(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("application/pdf", noVideo.declaredVideo()))
+        assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("application/zip", listed.declaredVideo()))
     }
 
     @Test

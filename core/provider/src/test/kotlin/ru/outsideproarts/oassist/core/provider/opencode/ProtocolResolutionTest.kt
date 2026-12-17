@@ -68,6 +68,9 @@ class ProtocolResolutionTest {
         assertEquals(ModelProtocol.GEMINI_GENERATE, ProtocolResolution.heuristic("google/gemini-4-neon"))
         assertEquals(ModelProtocol.ANTHROPIC_MESSAGES, ProtocolResolution.heuristic("anthropic/claude-opus-4-5"))
         assertEquals(ModelProtocol.OPENAI_RESPONSES, ProtocolResolution.heuristic("openrouter/openai/gpt-5.5"))
+        // Семейство в не-последнем сегменте тоже находится.
+        assertEquals(ModelProtocol.ANTHROPIC_MESSAGES, ProtocolResolution.heuristic("claude/sonnet-4"))
+        assertEquals(ModelProtocol.GEMINI_GENERATE, ProtocolResolution.heuristic("gemini/pro"))
     }
 
     @Test

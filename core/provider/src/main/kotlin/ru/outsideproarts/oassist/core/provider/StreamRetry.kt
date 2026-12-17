@@ -77,10 +77,11 @@ fun Throwable.isPayloadTooLarge(): Boolean {
 /**
  * Отказ провайдера по формату content-части вложений: шлюз не принял
  * `video_url`/`image_url`/`input_audio`/`file_data` (расширения агрегаторов
- * бывают уже заявленных листингом возможностей). Маркеры узкие — только про
- * части контента и их типы; ловится лишь текст исключения провайдера, не
- * текст модели. Сигнал того же повтора без вложений, что и размер
- * (см. retryWithoutAttachments).
+ * бывают уже заявленных листингом возможностей). Маркеры узкие: только явные
+ * фразы про тип/часть контента либо имя части рядом с отказным словом —
+ * «invalid content length» и rate-limit с упоминанием части не считаются.
+ * Ловится лишь текст исключения провайдера, не текст модели. Сигнал того же
+ * повтора без вложений, что и размер (см. retryWithoutAttachments).
  */
 fun Throwable.isAttachmentFormatRejection(): Boolean {
     val err = runCatching { ProviderError.from(this) }.getOrNull() ?: return false
@@ -89,15 +90,21 @@ fun Throwable.isAttachmentFormatRejection(): Boolean {
 }
 
 private val ATTACHMENT_FORMAT_MARKERS = listOf(
-    "unsupported content", "invalid content", "unknown content type",
-    "video_url", "image_url", "input_audio", "file_data",
+    "unsupported content type", "unsupported content part", "unknown content type",
+    "invalid content part", "invalid content type", "not supported content type",
+    "video_url is not", "video_url not supported", "video_url unsupported",
+    "image_url is not", "image_url not supported", "image_url unsupported",
+    "input_audio is not", "input_audio not supported", "input_audio unsupported",
+    "file_data is not", "file_data not supported",
+    "unsupported video", "unsupported image", "unsupported audio", "unsupported file",
     "неподдерживаемый тип содержимого", "недопустимый тип содержимого",
+    "не поддерживает видео", "не поддерживает аудио", "не поддерживает изображени",
 )
 
 private val PAYLOAD_TOO_LARGE_MARKERS = listOf(
     "payload too large", "request too large", "entity too large", "body too large",
     "payload_too_large", "request_too_large", "entity_too_large", "body_too_large",
-    "payload size", "request size", "body size", "content length",
+    "payload size", "request size", "body size",
     "maximum size", "max size", "size limit", "too large", "слишком большой",
     "превышает допустимый размер", "превышен лимит размера",
 )

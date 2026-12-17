@@ -69,7 +69,7 @@ class RoutingModelClientTest {
             )
             assertEquals(
                 ru.outsideproarts.oassist.core.provider.ModelFileSupport(
-                    attachment = true, inputModalities = setOf("text", "video", "file"),
+                    attachment = true, inputModalities = setOf("text", "video", "file"), fromProviderListing = true,
                 ),
                 client.declaredFileSupport("google/gemini-3.8-flash"),
             )

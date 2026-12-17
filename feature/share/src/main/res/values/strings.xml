@@ -33,7 +33,7 @@
     <string name="share_file_skip_too_many">Содержимое не будет отправлено: превышен лимит числа файлов</string>
     <string name="share_file_skip_unreadable">Содержимое не будет отправлено: не удалось прочитать файл</string>
     <string name="share_file_skip_unsupported_model">Содержимое не будет отправлено: формат не поддерживается выбранной моделью</string>
-    <string name="share_file_skip_video_unsupported">Содержимое не будет отправлено: интерфейс выбранного провайдера не принимает видео</string>
+    <string name="share_file_skip_video_unsupported">Содержимое не будет отправлено: модель не заявила поддержку видео</string>
     <string name="share_file_skip_audio_unsupported">Содержимое не будет отправлено: интерфейс выбранного провайдера не принимает аудио</string>
     <string name="share_file_model_video_advisory">Содержимое будет отправлено, но по данным каталога моделей выбранная модель не заявляет поддержку видео</string>
     <string name="share_file_model_audio_advisory">Содержимое будет отправлено, но по данным каталога моделей выбранная модель не заявляет поддержку аудио</string>

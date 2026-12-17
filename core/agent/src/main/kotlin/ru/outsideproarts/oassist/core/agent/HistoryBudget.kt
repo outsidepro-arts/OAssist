@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.flow
 import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.provider.ChatChunk
+import ru.outsideproarts.oassist.core.provider.deliversFileMime
 import ru.outsideproarts.oassist.core.provider.fileWireLimits
 import ru.outsideproarts.oassist.core.provider.isAttachmentFormatRejection
 import ru.outsideproarts.oassist.core.provider.isPayloadTooLarge
@@ -64,8 +65,10 @@ fun trimHistoryFiles(messages: List<ChatMessage>): List<ChatMessage> {
  * доезжает, даже если рядом не влезло крупное.
  *
  * Бюджет тратят только файлы, которые провод увезёт байтами (см.
- * `supportsFileMime`): формат вне провода не считается — его ждёт заметка
- * маппера, и UI Share обещает то же самое.
+ * `deliversFileMime`): формат вне провода не считается — его ждёт заметка
+ * маппера, и UI Share обещает то же самое. Заявленное моделью видео
+ * ([videoDeclared], факт листинга провайдера) уезжает `video_url`-частью и
+ * бюджет тратит наравне с прочим.
  *
  * [protocol] — провод, которым пойдёт запрос (`ModelClient.resolvedProtocol`);
  * null (клиент без роутинга) — бюджет не утверждаем. При фолбэке запроса на
@@ -75,6 +78,7 @@ fun enforceFileBudget(
     messages: List<ChatMessage>,
     currentUserIndex: Int,
     protocol: ModelProtocol?,
+    videoDeclared: Boolean = false,
 ): List<ChatMessage> {
     val wire = protocol ?: return messages
     val limits = wire.fileWireLimits()
@@ -91,8 +95,8 @@ fun enforceFileBudget(
         val files = messages[index].files
         for (fileIndex in files.indices) {
             val file = files[fileIndex]
-            // Вне провода — не наш бюджет: такой файл получит заметку маппера.
-            if (!wire.supportsFileMime(file.mimeType)) continue
+            // Вне доставки — не наш бюджет: такой файл получит заметку маппера.
+            if (!wire.deliversFileMime(file.mimeType, videoDeclared)) continue
             val maxBytes = limits.maxBytesFor(file.mimeType).toLong()
             val size = file.byteSize
             if (maxBytes > 0 && size <= maxBytes && totalBytes + size <= limits.maxTotalBytes) {
@@ -103,13 +107,13 @@ fun enforceFileBudget(
     }
     return messages.mapIndexed { index, message ->
         if (message.files.isEmpty()) return@mapIndexed message
-        val deliverable = message.files.count { wire.supportsFileMime(it.mimeType) }
+        val deliverable = message.files.count { wire.deliversFileMime(it.mimeType, videoDeclared) }
         if (kept[index].count { it } == deliverable) {
             message
         } else {
             message.copy(
                 files = message.files.filterIndexed { fileIndex, file ->
-                    !wire.supportsFileMime(file.mimeType) || kept[index][fileIndex]
+                    !wire.deliversFileMime(file.mimeType, videoDeclared) || kept[index][fileIndex]
                 },
                 content = message.content + "\n" + FILE_REMOVED_NOTE,
             )

@@ -135,11 +135,19 @@ private fun parseModelCatalog(raw: String): CatalogPage {
                 CatalogCursor("after_id", id)
             } else null
             // Расширенные поля листингов OpenRouter-стиля (Polza и др.) — мимо
-            // DTO: сырые узлы той же последовательности `data`.
-            val rawModels = (root["data"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
-            CatalogPage("data", dto.data.mapIndexed { index, it ->
+            // DTO: сырые узлы той же последовательности `data`, сопоставленные
+            // по id (позиционная связка сместила бы факты к чужой модели).
+            val rawById = (root["data"] as? JsonArray).orEmpty()
+                .filterIsInstance<JsonObject>()
+                .mapNotNull { node ->
+                    val id = (node["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        ?: return@mapNotNull null
+                    id to node
+                }
+                .toMap()
+            CatalogPage("data", dto.data.map {
                 if (it.id.isBlank()) throw ProviderError.Protocol("model catalog: empty model id")
-                val rawModel = rawModels.getOrNull(index)
+                val rawModel = rawById[it.id]
                 ModelInfo(id = it.id, label = it.displayName ?: it.name, purpose = it.type,
                     anthropicThinking = it.thinkingCapabilities(),
                     inputModalities = rawModel?.stringValues("architecture", "input_modalities"),

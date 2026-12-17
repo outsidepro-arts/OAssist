@@ -20,6 +20,7 @@ import ru.outsideproarts.oassist.core.model.ProviderUsage
 import ru.outsideproarts.oassist.core.model.mergeUsage
 import ru.outsideproarts.oassist.core.model.parseMessageId
 import ru.outsideproarts.oassist.core.provider.ChatChunk
+import ru.outsideproarts.oassist.core.provider.declaredVideo
 import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.model.ContextData
@@ -148,6 +149,9 @@ class AgentLoop(
         // Бюджет файлов запроса — по протоколу, которым пойдёт запрос (как
         // предупреждения Share о недоставке вложений).
         val fileProtocol = modelClient.resolvedProtocol(modelId)
+        // Факт листинга о видео — тот же источник, что у маппера и панели Share:
+        // видео, уезжающее `video_url`-частью, обязано тратить бюджет запроса.
+        val fileVideoDeclared = modelClient.declaredFileSupport(modelId).declaredVideo()
         val turnStart = messages.size
         var turnDelivered = false
         var startedCallId: String? = null
@@ -209,7 +213,7 @@ class AgentLoop(
             }
             // Файлы — по бюджету запроса: текущий ход и закреплённые референсы
             // важнее прошлых вложений, невлезшее уходит заметкой.
-            val fileBudgeted = enforceFileBudget(budgetedMessages, currentUserIndex, fileProtocol)
+            val fileBudgeted = enforceFileBudget(budgetedMessages, currentUserIndex, fileProtocol, fileVideoDeclared)
             // Закреплённые образы истории — в текущее сообщение: свежая позиция
             // гарантирует, что модель увидит референс (см. hoistPinnedImages).
             val hoisted = hoistPinnedImages(fileBudgeted, currentUserIndex)

@@ -77,21 +77,25 @@ object ProtocolResolution {
     /**
      * Эвристика по id — только для однозначных семейств:
      * `claude*` → messages, `gemini*` → gemini, `gpt*`/`grok*`/`muse*` → responses.
-     * Имя агрегаторов вида `vendor/model` (Polza, OpenRouter) разбирается по
-     * последнему сегменту: `google/gemini-*` — то же семейство, что `gemini*`.
+     * Имена агрегаторов вида `vendor/model` (Polza, OpenRouter) разбираются по
+     * любому сегменту: и `claude/sonnet-4`, и `google/gemini-*`, и
+     * `openrouter/openai/gpt-*` находят своё семейство.
      * Смешанные семейства (qwen: max → completions, flash → messages; minimax:
      * Zen → completions, Go → messages) честно уходят в chat/completions —
      * дефолт `@ai-sdk/openai-compatible` на уровне провайдера models.dev;
      * остальное покрывают каталог и ручной override.
      */
     fun heuristic(modelId: String): ModelProtocol {
-        val id = modelId.lowercase().substringAfterLast('/')
-        return when {
-            id.startsWith("claude") -> ModelProtocol.ANTHROPIC_MESSAGES
-            id.startsWith("gemini") -> ModelProtocol.GEMINI_GENERATE
-            id.startsWith("gpt") || id.startsWith("grok") || id.startsWith("muse") ->
-                ModelProtocol.OPENAI_RESPONSES
-            else -> ModelProtocol.OPENAI_COMPLETIONS
-        }
+        val lower = modelId.lowercase()
+        val candidates = listOf(lower, lower.substringAfterLast('/'))
+        return candidates.firstNotNullOfOrNull { id ->
+            when {
+                id.startsWith("claude") -> ModelProtocol.ANTHROPIC_MESSAGES
+                id.startsWith("gemini") -> ModelProtocol.GEMINI_GENERATE
+                id.startsWith("gpt") || id.startsWith("grok") || id.startsWith("muse") ->
+                    ModelProtocol.OPENAI_RESPONSES
+                else -> null
+            }
+        } ?: ModelProtocol.OPENAI_COMPLETIONS
     }
 }
