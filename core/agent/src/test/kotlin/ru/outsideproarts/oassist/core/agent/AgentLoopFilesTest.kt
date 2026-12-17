@@ -1,0 +1,114 @@
+package ru.outsideproarts.oassist.core.agent
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.outsideproarts.oassist.core.model.ChatMessage
+import ru.outsideproarts.oassist.core.model.ChatRole
+import ru.outsideproarts.oassist.core.model.FilePart
+import ru.outsideproarts.oassist.core.model.MessagePin
+import ru.outsideproarts.oassist.core.model.ModelInfo
+import ru.outsideproarts.oassist.core.model.ModelProtocol
+import ru.outsideproarts.oassist.core.provider.ChatChunk
+import ru.outsideproarts.oassist.core.provider.ModelClient
+import ru.outsideproarts.oassist.core.provider.openai.ToolSchemaDto
+
+/**
+ * Файлы-вложения в запросе агента: дубль вложения прошлого хода не уезжает
+ * вместе с текущим, а вложения сверх бюджета запроса вырезаются с заметкой.
+ */
+class AgentLoopFilesTest {
+
+    private class ScriptedClient(private val protocol: ModelProtocol? = null) : ModelClient {
+        val seenMessages = mutableListOf<List<ChatMessage>>()
+        override suspend fun fetchModels(): List<ModelInfo> = emptyList()
+        override suspend fun resolvedProtocol(modelId: String): ModelProtocol? = protocol
+        override fun chatCompletionStream(
+            modelId: String,
+            messages: List<ChatMessage>,
+            tools: List<ToolSchemaDto>,
+            reasoningEnabled: Boolean,
+        ): Flow<ChatChunk> {
+            seenMessages.add(messages)
+            return flowOf(ChatChunk.Content("ok"), ChatChunk.Finish("stop"))
+        }
+    }
+
+    private fun filePart(name: String, bytes: Long) =
+        FilePart(name, "application/pdf", filePath = "/tmp/$name", sizeBytes = bytes)
+
+    @Test
+    fun previousTurnFileDoesNotDuplicateCurrentAttachment() = runTest {
+        // Share кладёт вложение в каждый запрос: если бы история несла копию
+        // прошлого хода, модель получала бы каждый файл дважды (десятки МБ).
+        val client = ScriptedClient()
+        val file = filePart("doc.pdf", 10)
+        val history = listOf(
+            ChatMessage(ChatRole.USER, "первый вопрос", files = listOf(file)),
+            ChatMessage(ChatRole.ASSISTANT, "ответ"),
+        )
+        AgentLoop(client).stream("m", null, history, "второй вопрос", files = listOf(file)).toList()
+
+        val sent = client.seenMessages.single()
+        assertEquals(listOf(listOf(file)), sent.filter { it.files.isNotEmpty() }.map { it.files })
+    }
+
+    @Test
+    fun previousTurnFileSurvivesWhenCurrentQuestionHasNone() = runTest {
+        // Вложение прошлого хода — «последнее с файлами»: оно остаётся
+        // контекстом для уточняющих вопросов без своих вложений.
+        val client = ScriptedClient()
+        val file = filePart("doc.pdf", 10)
+        val history = listOf(
+            ChatMessage(ChatRole.USER, "первый вопрос", files = listOf(file)),
+            ChatMessage(ChatRole.ASSISTANT, "ответ"),
+        )
+        AgentLoop(client).stream("m", null, history, "уточнение").toList()
+
+        assertEquals(listOf(file), client.seenMessages.single().first { it.files.isNotEmpty() }.files)
+    }
+
+    @Test
+    fun filesBeyondRequestBudgetAreTrimmedWithNote() = runTest {
+        val mb = 1024 * 1024L
+        val client = ScriptedClient(ModelProtocol.OPENAI_COMPLETIONS)
+        val pinned = ChatMessage(
+            ChatRole.USER,
+            "референс",
+            files = listOf(filePart("pin.pdf", 40 * mb)),
+            pin = MessagePin("схема"),
+        )
+        val current = filePart("new.pdf", 40 * mb)
+        val history = listOf(pinned, ChatMessage(ChatRole.ASSISTANT, "ок"))
+
+        AgentLoop(client).stream("m", null, history, "вопрос", files = listOf(current)).toList()
+
+        val sent = client.seenMessages.single()
+        // Текущий ход в бюджете (50 МБ у OpenAI), закреплённый референс — нет.
+        assertEquals(listOf(current), sent.last { it.files.isNotEmpty() }.files)
+        val trimmed = sent.first { it.content.contains("референс") }
+        assertTrue(trimmed.files.isEmpty())
+        assertTrue(trimmed.content.contains(FILE_REMOVED_NOTE.trim()))
+    }
+
+    @Test
+    fun unknownProtocolKeepsFilesUntouched() = runTest {
+        val mb = 1024 * 1024L
+        val client = ScriptedClient(protocol = null)
+        val history = listOf(
+            ChatMessage(ChatRole.USER, "референс", files = listOf(filePart("huge.pdf", 200 * mb)), pin = MessagePin("схема")),
+            ChatMessage(ChatRole.ASSISTANT, "ок"),
+        )
+
+        AgentLoop(client).stream("m", null, history, "вопрос", files = listOf(filePart("new.pdf", 200 * mb))).toList()
+
+        // Протокол неизвестен — бюджет не утверждаем: уезжают и текущий файл,
+        // и закреплённый референс.
+        val sent = client.seenMessages.single()
+        assertEquals(2, sent.count { it.files.isNotEmpty() })
+    }
+}
