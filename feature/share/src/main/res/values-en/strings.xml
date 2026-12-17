@@ -27,6 +27,7 @@
     <string name="share_prompt_file_unreadable">File: %1$s — content not attached (the file could not be read)\n</string>
     <string name="share_prompt_file_model_advisory">File: %1$s — content sent; the model catalog suggests the selected model may not support this format\n</string>
     <string name="share_prompt_images_model_advisory">Images — sent; the model catalog suggests the selected model may not support images\n</string>
+    <string name="share_prompt_images_vision_disabled">Images — content not attached: the model has vision disabled\n</string>
     <string name="share_file_skip_too_large">Content will not be sent: the file exceeds the size limit</string>
     <string name="share_file_skip_total_limit">Content will not be sent: the attachments exceed the total limit</string>
     <string name="share_file_skip_too_many">Content will not be sent: the file count limit is exceeded</string>
@@ -38,6 +39,7 @@
     <string name="share_file_model_audio_advisory">Content will be sent, but the model catalog does not declare audio support for the selected model</string>
     <string name="share_file_model_pdf_advisory">Content will be sent, but the model catalog does not declare PDF support for the selected model</string>
     <string name="share_file_model_image_advisory">Content will be sent, but the model catalog does not declare image support for the selected model</string>
+    <string name="share_images_skip_vision_disabled">Images will not be sent: the model has vision disabled</string>
     <string name="share_file_model_file_advisory">Content will be sent, but the model catalog does not declare file attachment support for the selected model</string>
     <string name="share_back">Back to chat list</string>
     <string name="share_save_chat">Save chat</string>

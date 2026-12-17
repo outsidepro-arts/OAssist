@@ -479,6 +479,7 @@ internal data class SharePromptTemplates(
     val fileUnreadable: String,
     val fileModelAdvisory: String,
     val imagesModelAdvisory: String,
+    val imagesVisionDisabled: String,
 )
 
 /**
@@ -556,7 +557,10 @@ private fun limitsFor(protocol: ModelProtocol?): ru.outsideproarts.oassist.core.
  * в лимитах, остальное получает заметку с точной причиной. [modelSupport] —
  * заявленная моделью поддержка входа (каталог моделей): файл доставляется
  * в любом случае, но при сомнительной поддержке получает honest-предупреждение
- * вместо спокойного «Файл: …» (advisory ничего не блокирует).
+ * вместо спокойного «Файл: …» (advisory ничего не блокирует). [visionEnabled] —
+ * флаг «Зрение» модели: false — агент вырезает образы (IMAGE_DISABLED_NOTE),
+ * и описание не должно обещать доставку (см. [imagesDeliveryWarning]); null —
+ * флаг ещё не прочитан, ничего не утверждаем.
  */
 internal fun buildShareAsk(
     payload: SharePayload,
@@ -566,16 +570,24 @@ internal fun buildShareAsk(
     files: List<SharedFile>,
     protocol: ModelProtocol? = null,
     modelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
+    visionEnabled: Boolean?,
 ): ShareAskRequest {
     val problems = sharedFileProblems(files, protocol)
     val limits = limitsFor(protocol)
     val contentDesc = buildString {
         payload.text?.let { append(String.format(templates.text, it)) }
-        payload.imageUris.forEach { append(String.format(templates.image, it)) }
-        // Изображения-вложения уезжают на любом проводе, но модель может их
-        // не заявлять по каталогу — честное предупреждение, без блокировки.
-        if (imagesModelAdvisory(payload.imageUris.size, modelSupport) != null) {
-            append(templates.imagesModelAdvisory)
+        // Изображения: при отключённом «Зрении» агент вырежет их с заметкой —
+        // честная недоставка вместо описания URI (описание не должно противоречить
+        // заметке агента); иначе файл уезжает, и сомнения каталога — advisory.
+        when {
+            payload.imageUris.isEmpty() -> Unit
+            visionEnabled == false -> append(templates.imagesVisionDisabled)
+            else -> {
+                payload.imageUris.forEach { append(String.format(templates.image, it)) }
+                if (imagesModelAdvisory(payload.imageUris.size, modelSupport) != null) {
+                    append(templates.imagesModelAdvisory)
+                }
+            }
         }
         files.forEachIndexed { index, file ->
             val label = "${file.name} (${file.mimeType})"
@@ -642,6 +654,7 @@ internal fun shareAskOf(
     turn: ru.outsideproarts.oassist.core.model.StoredTurn,
     protocol: ModelProtocol? = null,
     modelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
+    visionEnabled: Boolean?,
 ): ShareAskRequest {
     val storedContent = turn.modelUserInput?.context.orEmpty()
         .firstOrNull { it.source == ContextSource.SHARED_CONTENT }?.text
@@ -650,7 +663,8 @@ internal fun shareAskOf(
         userMsg = turn.userText,
         modelInput = turn.modelUserInput ?: ModelUserInput(turn.userText),
         contentDesc = storedContent
-            ?: buildShareAsk(payload, "", templates, emptyList(), files, protocol, modelSupport).contentDesc,
+            ?: buildShareAsk(payload, "", templates, emptyList(), files, protocol, modelSupport, visionEnabled)
+                .contentDesc,
         audio = turn.userAudio,
         images = turn.userImages,
         files = turn.userFiles,
@@ -658,27 +672,39 @@ internal fun shareAskOf(
 }
 
 /**
- * Подсказки о доставке файлов для UI: проводной протокол и заявленная моделью
- * поддержка входа (каталог models.dev). Состояние обновляется одним
- * снапшотом — панель не должна мельком видеть протокол от одной модели и
- * advisory от другой. Граница: чтения фабрики ([readFileDeliveryHints])
- * отдельные, при смене модели между ними возможна мгновенная смесь — влияет
- * только на текст предупреждения, не на доставку.
+ * Подсказки о доставке файлов для UI: проводной протокол, заявленная моделью
+ * поддержка входа (каталог models.dev) и флаг «Зрение» модели. Состояние
+ * обновляется одним снапшотом — панель не должна мельком видеть подсказки от
+ * разных моделей. Граница: чтения фабрики ([readFileDeliveryHints]) отдельные,
+ * при смене модели между ними возможна мгновенная смесь — влияет только на
+ * текст предупреждения, не на доставку.
  */
 private data class FileDeliveryHints(
     val protocol: ModelProtocol?,
     val support: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
+    /**
+     * Флаг «Зрение» модели — тот же расчёт, что у AgentLoop (AppGraph):
+     * false — агент вырезает образы с IMAGE_DISABLED_NOTE.
+     */
+    val visionEnabled: Boolean,
 )
 
 /** Снапшот подсказок доставки для режима SHARE; сбой чтения — null-подсказки. */
-private suspend fun readFileDeliveryHints(factory: AgentFactory): FileDeliveryHints = FileDeliveryHints(
-    protocol = runCatching {
-        factory.protocolFor(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
-    }.getOrNull(),
-    support = runCatching {
-        factory.declaredFileSupport(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
-    }.getOrNull(),
-)
+private suspend fun readFileDeliveryHints(factory: AgentFactory): FileDeliveryHints {
+    val modelInfo = runCatching {
+        factory.modelInfo(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
+    }.getOrNull()
+    return FileDeliveryHints(
+        protocol = runCatching {
+            factory.protocolFor(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
+        }.getOrNull(),
+        support = runCatching {
+            factory.declaredFileSupport(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
+        }.getOrNull(),
+        visionEnabled = modelInfo?.capabilities
+            ?.contains(ru.outsideproarts.oassist.core.model.ModelCapability.VISION) == true,
+    )
+}
 
 /**
  * Шаринг в два экрана: список диалогов («Новый чат» + сохранённые, без записи
@@ -720,6 +746,7 @@ private fun ShareFlow(payload: SharePayload) {
         fileUnreadable = stringResource(R.string.share_prompt_file_unreadable),
         fileModelAdvisory = stringResource(R.string.share_prompt_file_model_advisory),
         imagesModelAdvisory = stringResource(R.string.share_prompt_images_model_advisory),
+        imagesVisionDisabled = stringResource(R.string.share_prompt_images_vision_disabled),
     )
 
     // Голосовой ввод — общий контроллер (toggle-STT, hold-to-talk, разрешения),
@@ -739,6 +766,8 @@ private fun ShareFlow(payload: SharePayload) {
     var fileHints by remember { mutableStateOf<FileDeliveryHints?>(null) }
     val fileProtocol = fileHints?.protocol
     val fileModelSupport = fileHints?.support
+    // Флаг «Зрение» модели; null — подсказки ещё не прочитаны (ничего не утверждаем).
+    val fileVisionEnabled = fileHints?.visionEnabled
     LaunchedEffect(showModeSettings) {
         if (showModeSettings) return@LaunchedEffect
         val factory = runCatching { AgentFactory.get() }.getOrNull() ?: return@LaunchedEffect
@@ -791,7 +820,7 @@ private fun ShareFlow(payload: SharePayload) {
                 // Отправка недоступна: распознанное не теряется — уходит в поле.
                 vm.question = TextFieldValue(text)
             } else {
-                val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files, fileProtocol, fileModelSupport)
+                val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files, fileProtocol, fileModelSupport, fileVisionEnabled)
                 val net = ru.outsideproarts.oassist.core.net.NetworkHandle.get()
                 if (net != null && !net.isOnline.value) vm.deferAsk(request) else vm.ask(request)
                 vm.question = TextFieldValue("")
@@ -800,7 +829,7 @@ private fun ShareFlow(payload: SharePayload) {
         onSendAudio = { audio ->
             // Голосовой ход без текста — как в Chat; пре-чек сети общий.
             if (!payload.unsupported) {
-                val base = buildShareAsk(payload, "", templates, vm.images, vm.files, fileProtocol, fileModelSupport)
+                val base = buildShareAsk(payload, "", templates, vm.images, vm.files, fileProtocol, fileModelSupport, fileVisionEnabled)
                 val request = base.copy(
                     userMsg = "",
                     // Пустой текст вопроса, но контекст описания сохраняется:
@@ -863,6 +892,7 @@ private fun ShareFlow(payload: SharePayload) {
             files = vm.files,
             fileProtocol = fileProtocol,
             fileModelSupport = fileModelSupport,
+            fileVisionEnabled = fileVisionEnabled,
             chats = chats,
             sortOrder = sortOrder,
             onSortOrderChange = { order ->
@@ -895,6 +925,7 @@ private fun ShareFlow(payload: SharePayload) {
             files = vm.files,
             fileProtocol = fileProtocol,
             fileModelSupport = fileModelSupport,
+            fileVisionEnabled = fileVisionEnabled,
             chatTitle = vm.chatTitle,
             isSaved = vm.chatId != null,
             turns = vm.turns,
@@ -903,7 +934,7 @@ private fun ShareFlow(payload: SharePayload) {
             onRollbackToTurn = vm::rollbackToTurn,
             onRegenerateTurn = { turnId ->
                 vm.turns.firstOrNull { it.id == turnId }?.turn?.let { turn ->
-                    vm.regenerateTurn(turnId, shareAskOf(payload, templates, vm.files, turn, fileProtocol, fileModelSupport))
+                    vm.regenerateTurn(turnId, shareAskOf(payload, templates, vm.files, turn, fileProtocol, fileModelSupport, fileVisionEnabled))
                 }
             },
             onRegenerateActive = vm::regenerateActive,
@@ -922,7 +953,7 @@ private fun ShareFlow(payload: SharePayload) {
             onSend = { text ->
                 if (text.isNotBlank() && vm.canSend && !payload.unsupported) {
                     val net = ru.outsideproarts.oassist.core.net.NetworkHandle.get()
-                    val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files, fileProtocol, fileModelSupport)
+                    val request = buildShareAsk(payload, text.trim(), templates, vm.images, vm.files, fileProtocol, fileModelSupport, fileVisionEnabled)
                     if (net != null && !net.isOnline.value) {
                         // Сеть пропала: запрос встанет в очередь на повтор
                         // и сразу покажется в ленте ожидания (как в Chat).
@@ -996,6 +1027,7 @@ private fun ShareChatList(
     files: List<SharedFile>,
     fileProtocol: ModelProtocol?,
     fileModelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
+    fileVisionEnabled: Boolean?,
     chats: List<ChatSummary>,
     sortOrder: ChatSortOrder,
     onSortOrderChange: (ChatSortOrder) -> Unit,
@@ -1036,6 +1068,7 @@ private fun ShareChatList(
                     files = files,
                     fileProtocol = fileProtocol,
                     fileModelSupport = fileModelSupport,
+                    fileVisionEnabled = fileVisionEnabled,
                 )
             }
         },
@@ -1062,6 +1095,7 @@ private fun ShareConversation(
     files: List<SharedFile>,
     fileProtocol: ModelProtocol?,
     fileModelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
+    fileVisionEnabled: Boolean?,
     chatTitle: String,
     isSaved: Boolean,
     turns: List<ru.outsideproarts.oassist.core.model.StoredTurnEntry>,
@@ -1287,6 +1321,7 @@ private fun ShareConversation(
                         files = files,
                         fileProtocol = fileProtocol,
                         fileModelSupport = fileModelSupport,
+                        fileVisionEnabled = fileVisionEnabled,
                     )
                 }
             }
@@ -1453,6 +1488,24 @@ internal fun imagesModelAdvisory(
     if (imageCount == 0) null else support.imagesAdvisory()
 
 /**
+ * Статус изображений хода для панели и описания запроса. Недоставка важнее
+ * advisory: при отключённом «Зрении» агент вырезает образы с заметкой
+ * (IMAGE_DISABLED_NOTE), и предупреждение каталога не должно врать «будет
+ * отправлено». null (флаг неизвестен/ещё не прочитан) — ничего не утверждаем.
+ */
+@androidx.annotation.StringRes
+internal fun imagesDeliveryWarning(
+    visionEnabled: Boolean?,
+    imageCount: Int,
+    support: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
+): Int? = when {
+    imageCount == 0 -> null
+    visionEnabled == false -> R.string.share_images_skip_vision_disabled
+    imagesModelAdvisory(imageCount, support) != null -> R.string.share_file_model_image_advisory
+    else -> null
+}
+
+/**
  * Строка предупреждения о недоставке содержимого файла до отправки; null —
  * содержимое уйдёт. Текстовые файлы уходят в контекст на любом протоколе;
  * байтами — только при поддержке MIME проводом и в его лимитах. Протокол
@@ -1502,6 +1555,7 @@ private fun ShareReceivedPanel(
     files: List<SharedFile> = emptyList(),
     fileProtocol: ModelProtocol? = null,
     fileModelSupport: ru.outsideproarts.oassist.core.provider.ModelFileSupport? = null,
+    fileVisionEnabled: Boolean? = null,
 ) {
     val receivedLabel = stringResource(R.string.share_received_label)
     val imagesCount = stringResource(R.string.share_images_count, payload.imageUris.size)
@@ -1536,13 +1590,19 @@ private fun ShareReceivedPanel(
                     OAssistImageThumbnail(base64 = base64, contentDescription = imageDesc)
                 }
             }
-            // Изображения уходят на любом проводе, но модель может их не заявлять
-            // по каталогу — честное предупреждение (advisory, не блокировка).
-            if (imagesModelAdvisory(payload.imageUris.size, fileModelSupport) != null) {
+            // Статус изображений: недоставка (у модели отключено зрение — агент
+            // вырежет образы) важнее advisory каталога; один текст для панели и
+            // описания запроса (см. imagesDeliveryWarning).
+            val imagesWarning = imagesDeliveryWarning(fileVisionEnabled, payload.imageUris.size, fileModelSupport)
+            if (imagesWarning != null) {
                 Text(
-                    text = stringResource(R.string.share_file_model_image_advisory),
+                    text = stringResource(imagesWarning),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary,
+                    color = if (fileVisionEnabled == false) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    },
                 )
             }
         }

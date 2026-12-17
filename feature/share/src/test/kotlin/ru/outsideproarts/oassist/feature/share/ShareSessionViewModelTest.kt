@@ -156,8 +156,9 @@ class ShareSessionViewModelTest {
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
             imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
         )
-        val regenerated = shareAskOf(SharePayload(null, emptyList(), emptyList()), templates, emptyList(), vm.turns.single().turn)
+        val regenerated = shareAskOf(SharePayload(null, emptyList(), emptyList()), templates, emptyList(), vm.turns.single().turn, visionEnabled = true)
         assertEquals(listOf(turnFile), regenerated.files)
         assertEquals("Файл: turn.pdf", regenerated.contentDesc)
 
@@ -765,12 +766,13 @@ class ShareSessionViewModelTest {
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
             imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
         )
         val payload = SharePayload("shared text", emptyList(), emptyList())
         val textFile = SharedFile("notes.txt", "text/plain", text = "общий текст")
-        vm.ask(buildShareAsk(payload, "первый вопрос", templates, emptyList(), listOf(textFile)))
+        vm.ask(buildShareAsk(payload, "первый вопрос", templates, emptyList(), listOf(textFile), visionEnabled = true))
         runCurrent()
-        vm.ask(buildShareAsk(payload, "второй вопрос", templates, emptyList(), listOf(textFile)))
+        vm.ask(buildShareAsk(payload, "второй вопрос", templates, emptyList(), listOf(textFile), visionEnabled = true))
         runCurrent()
 
         // Вопрос уходит сырым текстом (как в Chat); общий контент — один раз
@@ -795,6 +797,7 @@ class ShareSessionViewModelTest {
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
             imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
         )
         val files = listOf(
             SharedFile("big.mp4", "video/mpeg", unavailable = SharedFileUnavailable.TOO_LARGE),
@@ -811,6 +814,7 @@ class ShareSessionViewModelTest {
             emptyList(),
             files,
             protocol = ModelProtocol.OPENAI_COMPLETIONS,
+            visionEnabled = true,
         ).contentDesc
         // Числа в заметках — настоящие лимиты провода (OpenAI: 50 МБ на файл
         // и суммарно), а не выдуманные капы приложения.
@@ -833,6 +837,7 @@ class ShareSessionViewModelTest {
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
             imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
         )
         val mb = 1024 * 1024L
         fun file(name: String, mime: String, bytes: Long) = SharedFile(
@@ -854,6 +859,7 @@ class ShareSessionViewModelTest {
             emptyList(),
             files,
             protocol = ModelProtocol.ANTHROPIC_MESSAGES,
+            visionEnabled = true,
         )
         // В запрос уходят только файлы в лимитах; большой получает заметку.
         assertEquals(listOf("ok.pdf", "second.pdf"), ask.files.map { it.name })
@@ -1012,6 +1018,7 @@ class ShareSessionViewModelTest {
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
             imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
         )
         val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
         val pdf = SharedFile("doc.pdf", "application/pdf", part = FilePart("doc.pdf", "application/pdf", "AAAA"))
@@ -1027,6 +1034,7 @@ class ShareSessionViewModelTest {
             listOf(video, pdf, textFile),
             protocol = ModelProtocol.GEMINI_GENERATE,
             modelSupport = support,
+            visionEnabled = true,
         )
         // Advisory только про видео; PDF и текст описаны обычно. Файлы доставлены.
         assertTrue(ask.contentDesc.contains("Advisory: clip.mp4 (video/mpeg)"))
@@ -1044,6 +1052,7 @@ class ShareSessionViewModelTest {
             emptyList(),
             listOf(video),
             protocol = ModelProtocol.GEMINI_GENERATE,
+            visionEnabled = true,
         )
         assertFalse(plain.contentDesc.contains("Advisory"))
     }
@@ -1060,6 +1069,7 @@ class ShareSessionViewModelTest {
             fileUnreadable = "Нечитаемый: %1\$s\n",
             fileModelAdvisory = "Advisory: %1\$s\n",
             imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
         )
         // Видео на OpenAI-проводе не уедет байтами (маппер допишет свою заметку):
         // advisory «содержимое отправлено, но модель может не поддерживать»
@@ -1075,6 +1085,7 @@ class ShareSessionViewModelTest {
             listOf(video),
             protocol = ModelProtocol.OPENAI_COMPLETIONS,
             modelSupport = support,
+            visionEnabled = true,
         )
         assertFalse(ask.contentDesc.contains("Advisory"))
         // Файл уходит в запрос целиком — байты вырежет маппер и допишет заметку
@@ -1098,6 +1109,31 @@ class ShareSessionViewModelTest {
         // Изображения заявлены либо данных каталога нет — молчим.
         assertNull(imagesModelAdvisory(1, ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"))))
         assertNull(imagesModelAdvisory(1, null))
+    }
+
+    @Test fun imagesDeliveryWarningPrioritizesVisionOverCatalogAdvisory() {
+        val declared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"))
+        val notDeclared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf"))
+
+        // Зрение выключено — недоставка важнее advisory: агент вырежет образы
+        // с заметкой, и «будет отправлено, но...» было бы ложью.
+        assertEquals(
+            R.string.share_images_skip_vision_disabled,
+            imagesDeliveryWarning(false, 1, declared),
+        )
+        assertEquals(
+            R.string.share_images_skip_vision_disabled,
+            imagesDeliveryWarning(false, 1, notDeclared),
+        )
+        // Зрение включено — advisory каталога либо молчание.
+        assertEquals(R.string.share_file_model_image_advisory, imagesDeliveryWarning(true, 1, notDeclared))
+        assertNull(imagesDeliveryWarning(true, 1, declared))
+        // Флаг ещё не прочитан — про зрение не утверждаем; advisory каталога остаётся.
+        assertEquals(R.string.share_file_model_image_advisory, imagesDeliveryWarning(null, 1, notDeclared))
+        assertNull(imagesDeliveryWarning(null, 1, declared))
+        // Изображений в ходе нет — нечего предупреждать.
+        assertNull(imagesDeliveryWarning(false, 0, notDeclared))
+        assertNull(imagesDeliveryWarning(true, 0, notDeclared))
     }
 
     @Test fun pinOfPastTurnUpdatesMemoryAndStorage_andPinOfCurrentRidesItsRecord() = runTest(dispatcher) {

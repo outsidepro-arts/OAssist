@@ -32,6 +32,7 @@ class ShareAskAdvisoryAndroidTest {
         fileUnreadable = "Нечитаемый: %1\$s\n",
         fileModelAdvisory = "AdvisoryFile: %1\$s\n",
         imagesModelAdvisory = "AdvisoryImages\n",
+        imagesVisionDisabled = "ImagesVisionOff\n",
     )
 
     @Test fun imagesAdvisoryIsEmittedButImagesStillDelivered() {
@@ -47,6 +48,7 @@ class ShareAskAdvisoryAndroidTest {
             emptyList(),
             protocol = ModelProtocol.GEMINI_GENERATE,
             modelSupport = ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf")),
+            visionEnabled = true,
         )
         assertTrue(ask.contentDesc.contains("AdvisoryImages"))
         assertTrue(ask.contentDesc.contains("Изображение: content://share-test/pic"))
@@ -61,6 +63,7 @@ class ShareAskAdvisoryAndroidTest {
             emptyList(),
             protocol = ModelProtocol.GEMINI_GENERATE,
             modelSupport = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image")),
+            visionEnabled = true,
         )
         assertFalse(declared.contentDesc.contains("AdvisoryImages"))
     }
@@ -92,6 +95,7 @@ class ShareAskAdvisoryAndroidTest {
             listOf(docx),
             protocol = ModelProtocol.OPENAI_RESPONSES,
             modelSupport = support,
+            visionEnabled = true,
         )
         assertTrue(delivered.contentDesc.contains("AdvisoryFile: spec.docx"))
 
@@ -105,7 +109,51 @@ class ShareAskAdvisoryAndroidTest {
             listOf(video),
             protocol = ModelProtocol.OPENAI_COMPLETIONS,
             modelSupport = support,
+            visionEnabled = true,
         )
         assertFalse(skipped.contentDesc.contains("AdvisoryFile"))
+    }
+
+    @Test fun imagesVisionFlagBeatsCatalogAdvisoryInDescription() {
+        val uris = listOf(Uri.parse("content://share-test/pic"))
+        val images = listOf(ImagePart("AAAA", "image/png"))
+        val declared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"))
+        val notDeclared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf"))
+        fun ask(support: ModelFileSupport?, visionEnabled: Boolean?) = buildShareAsk(
+            SharePayload(null, uris, emptyList()),
+            "вопрос",
+            templates,
+            images,
+            emptyList(),
+            protocol = ModelProtocol.GEMINI_GENERATE,
+            modelSupport = support,
+            visionEnabled = visionEnabled,
+        )
+
+        // Зрение выключено: URI не описываются (агент вырежет образы с заметкой),
+        // честная недоставка важнее advisory каталога — в обоих случаях каталога.
+        for (support in listOf(declared, notDeclared)) {
+            val off = ask(support, visionEnabled = false)
+            assertTrue(off.contentDesc.contains("ImagesVisionOff"))
+            assertFalse(off.contentDesc.contains("Изображение:"))
+            assertFalse(off.contentDesc.contains("AdvisoryImages"))
+            // Изображения остаются в запросе: их вырезает агент с заметкой.
+            assertEquals(images, off.images)
+        }
+
+        // Зрение включено: URI описаны; advisory каталога — только при незаявленных.
+        val onDeclared = ask(declared, visionEnabled = true)
+        assertTrue(onDeclared.contentDesc.contains("Изображение: content://share-test/pic"))
+        assertFalse(onDeclared.contentDesc.contains("AdvisoryImages"))
+        assertFalse(onDeclared.contentDesc.contains("ImagesVisionOff"))
+        val onNotDeclared = ask(notDeclared, visionEnabled = true)
+        assertTrue(onNotDeclared.contentDesc.contains("Изображение: content://share-test/pic"))
+        assertTrue(onNotDeclared.contentDesc.contains("AdvisoryImages"))
+
+        // Флаг ещё не прочитан — про зрение не утверждаем: URI описаны, advisory остаётся.
+        val unknown = ask(notDeclared, visionEnabled = null)
+        assertTrue(unknown.contentDesc.contains("Изображение: content://share-test/pic"))
+        assertTrue(unknown.contentDesc.contains("AdvisoryImages"))
+        assertFalse(unknown.contentDesc.contains("ImagesVisionOff"))
     }
 }
