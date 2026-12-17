@@ -118,11 +118,12 @@ class FileWireTest {
 
     @Test
     fun unsupportedNoteNamesFileAndReason() {
-        // Видео недоставимо — честная причина про незаявленную моделью поддержку.
+        // Видео недоставимо — единая честная причина про интерфейс, который
+        // не увозит видеофайлы выбранной модели (верно и при незаявленной поддержке).
         val videoNote = filesUnsupportedNote(listOf(FilePart("clip.mp4", "video/mpeg", "AAAA")))
         assertTrue(videoNote.contains("clip.mp4"))
         assertTrue(videoNote.contains("video/mpeg"))
-        assertTrue(videoNote.contains("не заявила поддержку видео"))
+        assertTrue(videoNote.contains("не увозит видеофайлы выбранной модели"))
 
         // Аудио в Anthropic-проводе — своя причина.
         val audioNote = filesUnsupportedNote(listOf(FilePart("note.mp3", "audio/mpeg", "AAAA")))
@@ -242,8 +243,9 @@ class FileWireTest {
         // Факт только из каталога — доставку не открывает, панель и маппер согласованы.
         assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", catalogOnly.declaredVideo()))
         assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("video/mp4", noVideo.declaredVideo()))
-        // Responses-провод не проверен живьём — честно не обещаем.
+        // Responses- и Anthropic-проводы видео не увозят вовсе — честно не обещаем.
         assertFalse(ModelProtocol.OPENAI_RESPONSES.deliversFileMime("video/mp4", listed.declaredVideo()))
+        assertFalse(ModelProtocol.ANTHROPIC_MESSAGES.deliversFileMime("video/mp4", listed.declaredVideo()))
         // Невидео ведёт себя как проводная матрица.
         assertTrue(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("application/pdf", noVideo.declaredVideo()))
         assertFalse(ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime("application/zip", listed.declaredVideo()))

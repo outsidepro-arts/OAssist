@@ -104,7 +104,7 @@ private val ATTACHMENT_FORMAT_MARKERS = listOf(
 private val PAYLOAD_TOO_LARGE_MARKERS = listOf(
     "payload too large", "request too large", "entity too large", "body too large",
     "payload_too_large", "request_too_large", "entity_too_large", "body_too_large",
-    "payload size", "request size", "body size",
+    "payload size", "request size", "body size", "content length exceeds",
     "maximum size", "max size", "size limit", "too large", "слишком большой",
     "превышает допустимый размер", "превышен лимит размера",
 )

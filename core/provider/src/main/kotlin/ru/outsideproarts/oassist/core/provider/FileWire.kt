@@ -209,14 +209,6 @@ fun ModelProtocol.supportsFileMime(mimeType: String): Boolean {
 }
 
 /**
- * Уезжает ли файл байтами реально: проводная матрица [supportsFileMime] плюс
- * заявленные моделью входные модальности (`input_modalities` листинга
- * провайдера). Видео увозят gemini-провод и chat/completions тех шлюзов, чья
- * модель заявила видео: их `video_url`-часть с data URI — де-факто расширение
- * агрегаторов (живой тест Polza, 2026-12: base64 MP4 принят и обработан).
- * Не заявлено — честная недоставка, не гадание.
- */
-/**
  * Заявленная моделью поддержка видео, достаточная для доставки вне проводной
  * матрицы (`video_url`-часть chat/completions): только факт из листинга самого
  * провайдера, не community-каталога (см. [ModelFileSupport.fromProviderListing]).
@@ -313,7 +305,10 @@ fun ModelProtocol.fileWireLimits(): FileWireLimits = when (this) {
 fun filesUnsupportedNote(dropped: List<FilePart>): String =
     dropped.joinToString("") { file ->
         val reason = when {
-            isVideoMime(file.mimeType) -> "модель не заявила поддержку видео"
+            // Единая формулировка для видео во всех проводах: интерфейс не увозит
+            // видеофайлы выбранной модели — верно и при незаявленной поддержке,
+            // и там, где провод видео вовсе не берёт.
+            isVideoMime(file.mimeType) -> "интерфейс не увозит видеофайлы выбранной модели"
             isAudioMime(file.mimeType) -> "интерфейс выбранного провайдера не принимает аудио"
             else -> "формат не поддерживается выбранной моделью"
         }

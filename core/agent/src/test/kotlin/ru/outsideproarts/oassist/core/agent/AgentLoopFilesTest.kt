@@ -205,6 +205,40 @@ class AgentLoopFilesTest {
         assertFalse(undeclared.single().content.contains(FILE_REMOVED_NOTE.trim()))
     }
 
+    /** Проводка факта видео из ModelClient в бюджет стрима: видео тратит бюджет, PDF режется. */
+    @Test
+    fun agentRoutesDeclaredVideoIntoBudget() = runTest {
+        val mb = 1024 * 1024L
+        val client = object : ModelClient {
+            val seenMessages = mutableListOf<List<ChatMessage>>()
+            override suspend fun fetchModels(): List<ModelInfo> = emptyList()
+            override suspend fun resolvedProtocol(modelId: String) =
+                ru.outsideproarts.oassist.core.model.ModelProtocol.OPENAI_COMPLETIONS
+            override suspend fun declaredFileSupport(modelId: String) =
+                ru.outsideproarts.oassist.core.provider.ModelFileSupport(
+                    attachment = true, inputModalities = setOf("text", "video"), fromProviderListing = true,
+                )
+            override fun chatCompletionStream(
+                modelId: String,
+                messages: List<ChatMessage>,
+                tools: List<ToolSchemaDto>,
+                reasoningEnabled: Boolean,
+            ): Flow<ChatChunk> {
+                seenMessages.add(messages)
+                return flowOf(ChatChunk.Content("ок"), ChatChunk.Finish("stop"))
+            }
+        }
+        val video = FilePart("clip.mp4", "video/mp4", filePath = "/tmp/clip.mp4", sizeBytes = 30 * mb)
+        val pdf = FilePart("doc.pdf", "application/pdf", filePath = "/tmp/doc.pdf", sizeBytes = 30 * mb)
+
+        AgentLoop(client).stream("m", null, emptyList(), "вопрос", files = listOf(video, pdf)).toList()
+
+        val sent = client.seenMessages.single()
+        // Заявленное видео тратит бюджет (50 МБ суммарно) — PDF не влез и срезан с заметкой.
+        assertEquals(listOf("clip.mp4"), sent.single { it.files.isNotEmpty() }.files.map { it.name })
+        assertTrue(sent.any { it.content.contains(FILE_REMOVED_NOTE.trim()) })
+    }
+
     /** Отказы мимо размера/формата вложений (rate-limit, content-length) вложения не снимают. */
     @Test
     fun unrelatedRejectsDoNotDropAttachments() = runTest {
@@ -228,6 +262,8 @@ class AgentLoopFilesTest {
             AgentLoop(rateLimited).stream("m", null, emptyList(), "вопрос", files = listOf(filePart("clip.mp4", 10))).toList()
         }
         assertTrue(rateLimited.seenMessages.isNotEmpty())
+        // Сетевой повтор случился и шёл с теми же вложениями.
+        assertEquals(2, rateLimited.seenMessages.size)
         assertTrue(rateLimited.seenMessages.all { m -> m.any { it.files.isNotEmpty() } })
 
         // «Invalid content length» — ни размер, ни формат вложений: повтора

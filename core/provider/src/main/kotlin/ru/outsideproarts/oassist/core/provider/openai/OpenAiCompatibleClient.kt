@@ -39,6 +39,8 @@ import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.provider.EndpointConfig
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import ru.outsideproarts.oassist.core.provider.ModelClient
+import ru.outsideproarts.oassist.core.provider.declaredFileSupport
+import ru.outsideproarts.oassist.core.provider.declaredVideo
 import ru.outsideproarts.oassist.core.provider.fileAudioFormat
 import ru.outsideproarts.oassist.core.provider.deliversFileMime
 import ru.outsideproarts.oassist.core.provider.isVideoMime
@@ -112,8 +114,9 @@ class OpenAiCompatibleClient internal constructor(
             appendPathSegments("chat", "completions")
         }.buildString()
         // Видео уезжает `video_url`-частью только когда модель заявила видео
-        // в листинге провайдера (см. ModelProtocol.deliversFileMime).
-        val declaredVideo = modelInfo(modelId)?.inputModalities?.contains("video") == true
+        // в листинге провайдера (единый предикат с панелью и бюджетом —
+        // см. ModelFileSupport.declaredVideo).
+        val declaredVideo = modelInfo(modelId)?.declaredFileSupport().declaredVideo()
         val requestDto = ChatRequestDto(
             model = modelId,
             messages = messages.flatMap { it.toDtos(declaredVideo) },

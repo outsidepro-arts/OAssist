@@ -78,8 +78,8 @@ object ProtocolResolution {
      * Эвристика по id — только для однозначных семейств:
      * `claude*` → messages, `gemini*` → gemini, `gpt*`/`grok*`/`muse*` → responses.
      * Имена агрегаторов вида `vendor/model` (Polza, OpenRouter) разбираются по
-     * любому сегменту: и `claude/sonnet-4`, и `google/gemini-*`, и
-     * `openrouter/openai/gpt-*` находят своё семейство.
+     * полному id и последнему сегменту: и `claude/sonnet-4`, и
+     * `google/gemini-*`, и `openrouter/openai/gpt-*` находят своё семейство.
      * Смешанные семейства (qwen: max → completions, flash → messages; minimax:
      * Zen → completions, Go → messages) честно уходят в chat/completions —
      * дефолт `@ai-sdk/openai-compatible` на уровне провайдера models.dev;

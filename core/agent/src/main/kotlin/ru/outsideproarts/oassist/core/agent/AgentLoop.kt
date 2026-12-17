@@ -151,7 +151,9 @@ class AgentLoop(
         val fileProtocol = modelClient.resolvedProtocol(modelId)
         // Факт листинга о видео — тот же источник, что у маппера и панели Share:
         // видео, уезжающее `video_url`-частью, обязано тратить бюджет запроса.
-        val fileVideoDeclared = modelClient.declaredFileSupport(modelId).declaredVideo()
+        // Сбой чтения факта — молчание (не открываем доставку), ход не роняем.
+        val fileVideoDeclared = runCatching { modelClient.declaredFileSupport(modelId) }
+            .getOrNull().declaredVideo()
         val turnStart = messages.size
         var turnDelivered = false
         var startedCallId: String? = null
