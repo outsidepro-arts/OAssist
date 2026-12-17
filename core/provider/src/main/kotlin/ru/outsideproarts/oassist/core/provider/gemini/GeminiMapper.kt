@@ -13,6 +13,7 @@ import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
 import ru.outsideproarts.oassist.core.provider.normalizeFileMime
 import ru.outsideproarts.oassist.core.provider.openai.ToolSchemaDto
 import ru.outsideproarts.oassist.core.provider.supportsFileMime
+import ru.outsideproarts.oassist.core.provider.wirePayload
 
 /**
  * Маппинг доменных сообщений в формат Gemini:
@@ -64,7 +65,7 @@ internal fun mapGeminiContents(messages: List<ChatMessage>, replayOrigin: String
                     wireFiles.forEach { file ->
                         add(GeminiPartDto(inlineData = GeminiBlobDto(
                             mimeType = normalizeFileMime(file.mimeType),
-                            data = file.dataBase64,
+                            data = file.wirePayload(),
                         )))
                     }
                     // Пустой ход без аудио — как раньше: один пустой текстовый парт.

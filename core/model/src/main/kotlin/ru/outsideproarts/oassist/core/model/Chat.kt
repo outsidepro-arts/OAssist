@@ -117,16 +117,30 @@ data class ImagePart(
 )
 
 /**
- * Файл в user-сообщении (Share-вложения): байты в base64 + MIME + имя файла.
- * Строкой, не ByteArray — цел equals истории и тестов (как у [ImagePart]).
- * Размер файла капается вызывающим слоем (лимиты запросов провайдеров).
+ * Файл в user-сообщении (Share-вложения): байты + MIME + имя файла.
+ * Байты — либо base64 в [dataBase64] (лёгкие файлы и тесты), либо файл на диске
+ * ([filePath], см. ChatMediaStore): десятки МБ не держатся в памяти, base64
+ * кодируется проводом потоково при отправке. Размер файла капается вызывающим
+ * слоем (лимиты запросов провайдеров, см. core/provider).
  */
 @Serializable
 data class FilePart(
     val name: String,
     val mimeType: String,
-    val dataBase64: String,
-)
+    val dataBase64: String = "",
+    /** Абсолютный путь к файлу с байтами; null — байты в [dataBase64]. */
+    val filePath: String? = null,
+    /** Размер сырых байтов; для [dataBase64] без него считается по длине строки. */
+    val sizeBytes: Long = 0,
+) {
+    /** Размер сырых байтов вложения. */
+    val byteSize: Long
+        get() = when {
+            sizeBytes > 0 -> sizeBytes
+            dataBase64.isNotEmpty() -> dataBase64.length.toLong() * 3 / 4
+            else -> 0
+        }
+}
 
 /** Ссылка на вызов инструмента в истории (пара к tool-результатам). */
 @Serializable

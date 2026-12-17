@@ -133,8 +133,16 @@ internal fun extraBodyJson(extraBody: String?): JsonObject? {
  * мержатся поверх сериализованного DTO (дубль ключа — дополнение побеждает).
  * Сериализация — тем же wire-JSON, что и ContentNegotiation: база тела запроса
  * с дополнениями обязана совпадать с обычным телом.
+ *
+ * [streamedFiles] — вложения с байтами на диске: их base64 не собирается в
+ * памяти, тело пишется потоково (см. StreamingBody).
  */
-internal inline fun <reified T> HttpRequestBuilder.setBodyDecorated(endpoint: EndpointConfig, body: T, diagnosticParent: ru.outsideproarts.oassist.core.model.diagnostics.DiagnosticContext? = null) {
+internal inline fun <reified T> HttpRequestBuilder.setBodyDecorated(
+    endpoint: EndpointConfig,
+    body: T,
+    diagnosticParent: ru.outsideproarts.oassist.core.model.diagnostics.DiagnosticContext? = null,
+    streamedFiles: List<ru.outsideproarts.oassist.core.model.FilePart> = emptyList(),
+) {
     diagnosticParent?.operationId?.let { attributes.put(ru.outsideproarts.oassist.core.net.DiagnosticOperationKey, it) }
     attributes.put(ru.outsideproarts.oassist.core.net.DiagnosticAttemptKey, java.util.concurrent.atomic.AtomicInteger())
     val extra = endpoint.extraBody
@@ -144,15 +152,22 @@ internal inline fun <reified T> HttpRequestBuilder.setBodyDecorated(endpoint: En
         endpoint.diagnostics.emit(DiagnosticKind.PROVIDER_REQUEST,
             parentOperationId = diagnosticParent?.operationId,
             attributes = mapOf("protocol" to endpoint.protocol.name),
-            content = effective.toString(), secrets = endpoint.diagnosticSecrets() + diagnosticParent?.secrets.orEmpty())
+            content = sanitizeStreamingBody(effective.toString(), streamedFiles),
+            secrets = endpoint.diagnosticSecrets() + diagnosticParent?.secrets.orEmpty())
     }.onFailure {
         endpoint.diagnostics.emit(DiagnosticKind.PROVIDER_ERROR, attributes = mapOf("stage" to "diagnostic_request_encoding"))
     }
-    if (extra == null) {
+    if (extra == null && streamedFiles.isEmpty()) {
         setBody(body)
         return
     }
-    setBody(JsonObject(ru.outsideproarts.oassist.core.net.WireJson.encodeToJsonElement(body).jsonObject + extra))
+    val encoded = ru.outsideproarts.oassist.core.net.WireJson.encodeToJsonElement(body)
+    val effective = if (extra == null) encoded else JsonObject(encoded.jsonObject + extra)
+    if (streamedFiles.isEmpty()) {
+        setBody(effective)
+    } else {
+        setBody(StreamingJsonBody(effective.toString(), streamedFiles))
+    }
 }
 
 internal fun EndpointConfig.diagnosticSecrets(): List<String> = buildList {

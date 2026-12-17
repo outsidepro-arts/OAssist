@@ -58,17 +58,31 @@ class ChatMediaStore(private val root: File) {
     }
 
     fun writeFile(chatId: String, turnId: String, name: String, part: FilePart): MediaRef? {
-        val data = decodeBase64(part.dataBase64) ?: return null
-        val path = write(chatId, "${turnId}_$name${extFor(part.mimeType)}", data)
+        val target = "${turnId}_$name${extFor(part.mimeType)}"
+        // Байты на диске копируются потоково: через base64 в памяти они бы
+        // удвоились (десятки МБ вложения). Источник остаётся на месте —
+        // повтор генерации пересылает те же байты из своей копии.
+        val source = part.filePath
+        val path = when {
+            source != null -> copyFile(chatId, target, source) ?: return null
+            part.dataBase64.isNotEmpty() -> {
+                val data = decodeBase64(part.dataBase64) ?: return null
+                write(chatId, target, data)
+            }
+            else -> return null
+        }
         return MediaRef(path, part.mimeType, name = part.name)
     }
 
     fun readFile(ref: MediaRef): FilePart? {
-        val data = readBytes(ref.path) ?: return null
+        val file = mediaFile(ref.path) ?: return null
+        // Файлом, а не base64: вложения бывают десятки МБ — чтение в строку
+        // вывалилось бы по памяти при загрузке истории.
         return FilePart(
             name = ref.name,
             mimeType = ref.mimeType,
-            dataBase64 = Base64.getEncoder().encodeToString(data),
+            filePath = file.absolutePath,
+            sizeBytes = file.length(),
         )
     }
 
@@ -103,12 +117,35 @@ class ChatMediaStore(private val root: File) {
     }
 
     private fun readBytes(relative: String): ByteArray? {
+        val file = mediaFile(relative) ?: return null
+        return runCatching { file.readBytes() }.getOrNull()
+    }
+
+    /** Файл медиа с проверкой пути внутри корня; null — файла нет или путь вне хранилища. */
+    private fun mediaFile(relative: String): File? {
         val file = File(root, relative)
         val canonicalRoot = runCatching { root.canonicalFile }.getOrNull() ?: return null
         val canonicalFile = runCatching { file.canonicalFile }.getOrNull() ?: return null
         if (!canonicalFile.path.startsWith(canonicalRoot.path)) return null
         if (!canonicalFile.isFile) return null
-        return runCatching { canonicalFile.readBytes() }.getOrNull()
+        return canonicalFile
+    }
+
+    /** Потоковая копия файла вложения в хранилище; null — источника нет. */
+    private fun copyFile(chatId: String, name: String, source: String): String? {
+        val from = File(source)
+        if (!from.isFile) return null
+        val dir = File(root, chatId)
+        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Cannot create chat media directory: $dir")
+        val to = File(dir, name)
+        try {
+            from.inputStream().use { input -> to.outputStream().use { output -> input.copyTo(output) } }
+        } catch (e: IOException) {
+            // Частично скопированный файл не должен остаться выглядеть целым.
+            to.delete()
+            throw e
+        }
+        return "$chatId/$name"
     }
 
     private fun decodeBase64(base64: String): ByteArray? =

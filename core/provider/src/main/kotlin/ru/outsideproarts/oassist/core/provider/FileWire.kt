@@ -164,4 +164,4 @@ fun filesUnsupportedNote(dropped: List<FilePart>): String =
     }
 
 /** Data-URI файла для проводов, принимающих `file_data` (OpenAI). */
-fun FilePart.dataUri(): String = "data:${normalizeFileMime(mimeType)};base64,$dataBase64"
+fun FilePart.dataUri(): String = "data:${normalizeFileMime(mimeType)};base64,${wirePayload()}"

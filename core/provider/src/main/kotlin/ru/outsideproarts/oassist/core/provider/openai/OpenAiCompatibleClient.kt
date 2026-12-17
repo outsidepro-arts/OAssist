@@ -40,6 +40,7 @@ import ru.outsideproarts.oassist.core.provider.EndpointConfig
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import ru.outsideproarts.oassist.core.provider.ModelClient
 import ru.outsideproarts.oassist.core.provider.fileAudioFormat
+import ru.outsideproarts.oassist.core.provider.wirePayload
 import ru.outsideproarts.oassist.core.provider.ProviderAuth
 import ru.outsideproarts.oassist.core.provider.ProviderError
 import ru.outsideproarts.oassist.core.provider.ProviderJson
@@ -52,6 +53,7 @@ import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
 import ru.outsideproarts.oassist.core.provider.isProtocolUnsupportedMessage
 import ru.outsideproarts.oassist.core.provider.resolveProviderAuth
 import ru.outsideproarts.oassist.core.provider.supportsFileMime
+import ru.outsideproarts.oassist.core.provider.streamedFiles
 import ru.outsideproarts.oassist.core.provider.withRateLimits
 
 class OpenAiCompatibleClient internal constructor(
@@ -123,7 +125,7 @@ class OpenAiCompatibleClient internal constructor(
                 url.takeFrom(chatUrl)
                 applyAuth(dialogKey = dialogKey(messages))
                 contentType(ContentType.Application.Json)
-                setBodyDecorated(endpoint, requestDto, diagnosticParent)
+                setBodyDecorated(endpoint, requestDto, diagnosticParent, messages.streamedFiles())
             },
         ) {
             val assembler = ToolCallAssembler()
@@ -263,7 +265,7 @@ class OpenAiCompatibleClient internal constructor(
             if (audioFormat != null) {
                 put("type", "input_audio")
                 put("input_audio", buildJsonObject {
-                    put("data", file.dataBase64)
+                    put("data", file.wirePayload())
                     put("format", audioFormat)
                 })
             } else {

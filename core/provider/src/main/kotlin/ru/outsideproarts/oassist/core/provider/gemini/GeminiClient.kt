@@ -37,6 +37,7 @@ import ru.outsideproarts.oassist.core.provider.fetchModelCatalog
 import ru.outsideproarts.oassist.core.provider.isProtocolUnsupportedMessage
 import ru.outsideproarts.oassist.core.provider.mapProviderUsage
 import ru.outsideproarts.oassist.core.provider.resolveProviderAuth
+import ru.outsideproarts.oassist.core.provider.streamedFiles
 import ru.outsideproarts.oassist.core.provider.withRateLimits
 import ru.outsideproarts.oassist.core.provider.openai.ToolSchemaDto
 
@@ -109,7 +110,7 @@ class GeminiClient internal constructor(
                 applyAuth(dialogKey = dialogKey(messages))
                 contentType(ContentType.Application.Json)
                 parameter("alt", "sse")
-                setBodyDecorated(endpoint, requestDto, diagnosticParent)
+                setBodyDecorated(endpoint, requestDto, diagnosticParent, messages.streamedFiles())
             },
         ) {
             var nextId = 0
