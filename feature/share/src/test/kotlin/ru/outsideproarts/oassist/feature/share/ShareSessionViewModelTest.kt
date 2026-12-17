@@ -851,8 +851,9 @@ class ShareSessionViewModelTest {
         assertEquals(listOf("ok.pdf", "second.pdf"), ask.files.map { it.name })
         assertTrue(ask.contentDesc.contains("Большой: huge.pdf (application/pdf) (32)"))
 
-        // Суммарный бюджет: 4×32 МБ упираются в лимит вложений (Anthropic: 120 МБ).
-        // Невлезший файл бюджет не тратит, поэтому мелкий следом доезжает.
+        // Суммарный бюджет Anthropic — 92 МБ сырых (128 МБ тела с base64 минус
+        // резерв): три файла по 32 МБ влезают, четвёртый — нет. Невлезший
+        // бюджет не тратит, поэтому мелкий следом доезжает.
         val budget = listOf(
             file("a.pdf", "application/pdf", 32 * mb),
             file("b.pdf", "application/pdf", 32 * mb),
@@ -861,7 +862,7 @@ class ShareSessionViewModelTest {
             file("e.pdf", "application/pdf", 8 * mb),
         )
         assertEquals(
-            listOf(null, null, null, SharedFileUnavailable.TOTAL_LIMIT, null),
+            listOf(null, null, SharedFileUnavailable.TOTAL_LIMIT, SharedFileUnavailable.TOTAL_LIMIT, null),
             sharedFileProblems(budget, ModelProtocol.ANTHROPIC_MESSAGES),
         )
     }

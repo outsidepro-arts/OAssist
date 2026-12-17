@@ -27,33 +27,55 @@ val OPENAI_AUDIO_FILE_FORMATS: Map<String, String> = mapOf(
 const val PDF_MIME = "application/pdf"
 
 /**
- * Документы, которые OpenAI Responses принимает как `input_file` (не-PDF извлекаются
- * в текст; таблицы — своим флоу). Chat completions принимает только PDF.
+ * Документы, которые OpenAI Responses принимает как `input_file`: полный
+ * список «Full list of accepted file types» гайда file inputs (дек. 2026) —
+ * PDF, офисные документы, таблицы, текст и код. Chat completions принимает
+ * только PDF.
  */
 private val OPENAI_RESPONSES_FILE_MIMES: Set<String> = setOf(
     PDF_MIME,
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "text/plain",
-    "text/markdown",
-    "text/csv",
-    "text/tab-separated-values",
+    "application/msword", "application/rtf", "text/rtf",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.apple.pages", "application/vnd.apple.keynote", "application/vnd.apple.iwork",
+    "application/vnd.google-apps.document", "application/vnd.google-apps.presentation",
+    "application/vnd.google-apps.spreadsheet",
+    "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+    "text/plain", "text/markdown", "text/csv", "application/csv", "text/tsv", "text/x-iif",
+    "application/x-iif", "text/html", "text/xml", "text/css", "text/javascript",
+    "application/javascript", "application/typescript", "text/x-typescript",
+    "text/x-python", "text/x-script.python", "text/x-java", "text/x-c", "text/x-c++",
+    "text/x-go", "text/x-golang", "text/x-rust", "application/x-rust",
+    "text/x-ruby", "text/x-sh", "text/x-bash", "application/x-bash", "text/x-zsh",
+    "text/x-csharp", "text/x-php", "application/x-php", "application/x-httpd-php",
+    "application/x-httpd-php-source", "text/x-kotlin", "text/x-swift", "text/x-lua",
+    "text/x-r", "text/x-julia", "text/x-perl", "text/x-tex",
+    "application/json", "application/json5", "application/x-json5",
+    "text/x-yaml", "application/yaml", "application/x-yaml", "application/toml", "text/x-toml",
+    "application/graphql", "application/x-graphql", "text/x-graphql",
+    "application/x-sql", "text/x-sql", "text/x-diff", "text/x-patch", "application/x-patch",
+    "application/x-protobuf", "text/x-protobuf", "text/srt", "application/x-subrip",
+    "text/vtt", "text/x-vcard", "text/calendar", "message/rfc822",
 )
 
 /**
- * MIME, которые Gemini принимает inline (`inlineData`): документированный список
- * «Supported content types» гайда file input (дек. 2026). Вне списка провайдер
- * отклоняет запрос целиком — такие файлы уходят заметкой, а не байтами.
+ * MIME, которые Gemini принимает inline (`inlineData`): список примеров
+ * generateContent («Examples of supported types») + «Supported content types»
+ * гайда file input (дек. 2026). Аудио и видео принимаются любыми MIME
+ * (`audio`- и `video`-группы любых MIME в reference), поэтому держим только
+ * точные списки для изображений, текста и приложений: бинарник вне списка
+ * (архивы, APK) провайдер отклоняет целиком — такой файл уходит заметкой, а
+ * не байтами.
  */
 private val GEMINI_FILE_MIMES: Set<String> = setOf(
-    "text/html", "text/css", "text/plain", "text/xml", "text/csv", "text/rtf", "text/javascript",
-    "application/json", PDF_MIME,
-    "image/bmp", "image/jpeg", "image/png", "image/webp",
-    "audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac",
-    "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm",
-    "video/mp4", "video/mpeg", "video/quicktime", "video/avi", "video/x-flv", "video/mpg",
-    "video/webm", "video/wmv", "video/3gpp",
+    "image/png", "image/jpeg", "image/jpg", "image/webp",
+    "image/heic", "image/heif", "image/gif", "image/avif", "image/bmp",
+    "text/plain", "text/html", "text/css", "text/javascript", "text/x-typescript",
+    "text/csv", "text/markdown", "text/x-python", "text/xml", "text/rtf",
+    "application/x-javascript", "application/x-typescript", "application/x-python-code",
+    "application/json", "application/x-ipynb+json", "application/rtf", PDF_MIME,
 )
 
 /**
@@ -68,6 +90,7 @@ private val MIME_ALIASES: Map<String, String> = mapOf(
     "audio/x-m4a" to "audio/m4a",
     "audio/x-mp3" to "audio/mp3",
     "application/x-pdf" to PDF_MIME,
+    "text/tab-separated-values" to "text/tsv",
 )
 
 /** Канонический MIME для провода: алиасы источников сводятся к документированным именам. */
@@ -86,7 +109,8 @@ fun isAudioMime(mimeType: String): Boolean = normalizeFileMime(mimeType).startsW
 fun ModelProtocol.supportsFileMime(mimeType: String): Boolean {
     val mime = normalizeFileMime(mimeType)
     return when (this) {
-        ModelProtocol.GEMINI_GENERATE -> mime in GEMINI_FILE_MIMES
+        // Аудио и видео Gemini принимает любыми MIME (reference: `audio/*`, `video/*`).
+        ModelProtocol.GEMINI_GENERATE -> mime in GEMINI_FILE_MIMES || isAudioMime(mime) || isVideoMime(mime)
         ModelProtocol.OPENAI_COMPLETIONS -> mime in OPENAI_AUDIO_FILE_FORMATS || mime == PDF_MIME
         ModelProtocol.OPENAI_RESPONSES -> mime in OPENAI_AUDIO_FILE_FORMATS || mime in OPENAI_RESPONSES_FILE_MIMES
         ModelProtocol.ANTHROPIC_MESSAGES -> mime == PDF_MIME
@@ -94,14 +118,20 @@ fun ModelProtocol.supportsFileMime(mimeType: String): Boolean {
 }
 
 /**
- * Лимиты байтовых вложений провода — сырые байты файла до base64 (base64
- * добавляет ~33% к телу запроса). Значения — документация проводов:
- * - Gemini: 100 МБ на запрос inline-данных, PDF — 50 МБ;
- * - OpenAI (chat completions и responses): 50 МБ на файл и 50 МБ суммарно
- *   на все файлы запроса, аудио wav/mp3 — 25 МБ;
- * - Anthropic: PDF — 32 МБ (100 страниц на документ), аудио/видео не принимает.
- * Суммарный бюджет меньше потолка провода: лимиты считаются на весь запрос,
- * включая текст и изображения (у Gemini 100 МБ — с запасом 4 МБ под них).
+ * Лимиты байтовых вложений провода — бюджет **сырых байтов** файла (без
+ * base64). Документированные цифры проводов считаются на разных уровнях, и
+ * это различие важно:
+ * - Gemini: 100 МБ на запрос inline-данных — это **тело запроса** (base64
+ *   включён, блог Google 2026-01: «payload size for inline data … (base64
+ *   encoded)»), т.е. ~75 МБ сырых данных; PDF — 50 МБ там же;
+ * - OpenAI (chat completions и responses): 50 МБ **на файл** и 50 МБ суммарно
+ *   на все файлы запроса, аудио wav/mp3 — 25 МБ (это размеры самих файлов);
+ * - Anthropic: тело запроса — 128 МБ (включая base64), PDF ограничивается
+ *   страницами (600 на запрос, 100 при контексте < 1M), пофайлового лимита в
+ *   доках нет — 32 МБ на файл здесь консервативный кап.
+ * Суммарный бюджет меньше потолка провода на резерв под текст запроса и
+ * изображения. Шлюзы агрегаторов и старые эндпоинты бывают строже: отказ
+ * «слишком большой запрос» отрабатывает повтор без вложений (см. AgentLoop).
  */
 data class FileWireLimits(
     /** Максимум на один файл, кроме PDF (у PDF — [maxPdfBytes]). */
@@ -126,13 +156,17 @@ data class FileWireLimits(
 
 private const val MB = 1024 * 1024
 
+/** Бюджет сырых байтов, который влезет в документированный лимит тела запроса с base64. */
+private fun rawBytesOf(bodyBytes: Int): Int = bodyBytes / 4 * 3
+
 /** Лимиты вложений протокола; см. [FileWireLimits] за источниками значений. */
 fun ModelProtocol.fileWireLimits(): FileWireLimits = when (this) {
     ModelProtocol.GEMINI_GENERATE -> FileWireLimits(
-        maxFileBytes = 100 * MB,
-        maxPdfBytes = 50 * MB,
-        maxAudioBytes = 100 * MB,
-        maxTotalBytes = 96 * MB,
+        // 100 МБ тела запроса − резерв (4 МБ) под текст и образы.
+        maxFileBytes = rawBytesOf(100 * MB) - 4 * MB,
+        maxPdfBytes = rawBytesOf(50 * MB),
+        maxAudioBytes = rawBytesOf(100 * MB) - 4 * MB,
+        maxTotalBytes = rawBytesOf(100 * MB) - 4 * MB,
     )
     ModelProtocol.OPENAI_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES -> FileWireLimits(
         maxFileBytes = 50 * MB,
@@ -144,7 +178,8 @@ fun ModelProtocol.fileWireLimits(): FileWireLimits = when (this) {
         maxFileBytes = 32 * MB,
         maxPdfBytes = 32 * MB,
         maxAudioBytes = 0,
-        maxTotalBytes = 120 * MB,
+        // 128 МБ тела запроса (включая base64) − резерв (4 МБ) под текст и образы.
+        maxTotalBytes = rawBytesOf(128 * MB) - 4 * MB,
     )
 }
 

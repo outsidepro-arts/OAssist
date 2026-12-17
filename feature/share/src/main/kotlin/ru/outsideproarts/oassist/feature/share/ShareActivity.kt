@@ -205,6 +205,9 @@ internal suspend fun loadShareFiles(
     stagingDir: java.io.File,
 ): List<SharedFile> = withContext(Dispatchers.IO) {
     pruneStagedShareFiles(stagingDir)
+    // Суммарный кап staging-копий — потолок приложения: кэш не растёт до
+    // гигабайта на файлах, которые протокол всё равно не примет.
+    var stagedBytes = 0L
     uris.mapIndexed { index, uri ->
         val name = runCatching { displayName(resolver, uri) }.getOrNull() ?: "file${index + 1}"
         val mime = runCatching { resolver.getType(uri) }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -225,23 +228,39 @@ internal suspend fun loadShareFiles(
                     unavailable = if (read == null) SharedFileUnavailable.UNREADABLE else null,
                 )
             } else {
-                val staged = stageShareFile(resolver, uri, stagingDir, name)
+                val limit = minOf(
+                    SHARE_MAX_FILE_BYTES.toLong(),
+                    SHARE_MAX_FILES_TOTAL_BYTES - stagedBytes,
+                )
+                val staged = if (limit > 0) stageShareFile(resolver, uri, stagingDir, name, limit) else null
                 when {
+                    limit <= 0 -> SharedFile(name, mime, unavailable = SharedFileUnavailable.TOTAL_LIMIT)
                     staged == null -> SharedFile(name, mime, unavailable = SharedFileUnavailable.UNREADABLE)
                     !staged.complete -> {
                         staged.file.delete()
-                        SharedFile(name, mime, unavailable = SharedFileUnavailable.TOO_LARGE)
+                        SharedFile(
+                            name,
+                            mime,
+                            unavailable = if (limit < SHARE_MAX_FILE_BYTES) {
+                                SharedFileUnavailable.TOTAL_LIMIT
+                            } else {
+                                SharedFileUnavailable.TOO_LARGE
+                            },
+                        )
                     }
-                    else -> SharedFile(
-                        name = name,
-                        mimeType = mime,
-                        part = FilePart(
+                    else -> {
+                        stagedBytes += staged.file.length()
+                        SharedFile(
                             name = name,
                             mimeType = mime,
-                            filePath = staged.file.absolutePath,
-                            sizeBytes = staged.file.length(),
-                        ),
-                    )
+                            part = FilePart(
+                                name = name,
+                                mimeType = mime,
+                                filePath = staged.file.absolutePath,
+                                sizeBytes = staged.file.length(),
+                            ),
+                        )
+                    }
                 }
             }
         } catch (cancel: CancellationException) {
@@ -257,7 +276,7 @@ internal suspend fun loadShareFiles(
 private class StagedShareFile(val file: java.io.File, val complete: Boolean)
 
 /**
- * Потоковая копия вложения в staging-каталог с капом потолка приложения;
+ * Потоковая копия вложения в staging-каталог с капом [limit] сырых байтов;
  * null — ошибка чтения или сбой потока. Отмена закрывает descriptor-стрим
  * (см. [readShareStream]) и удаляет недописанную копию.
  */
@@ -266,6 +285,7 @@ private suspend fun stageShareFile(
     uri: Uri,
     stagingDir: java.io.File,
     name: String,
+    limit: Long,
 ): StagedShareFile? {
     val input = runCatching { resolver.openInputStream(uri) }.getOrNull() ?: return null
     if (!stagingDir.isDirectory && !stagingDir.mkdirs()) return null
@@ -287,7 +307,7 @@ private suspend fun stageShareFile(
                         val read = stream.read(buffer)
                         if (read < 0) break
                         total += read
-                        if (total > SHARE_MAX_FILE_BYTES) {
+                        if (total > limit) {
                             complete = false
                             break
                         }

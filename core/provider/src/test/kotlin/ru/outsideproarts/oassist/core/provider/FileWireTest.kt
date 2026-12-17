@@ -2,6 +2,7 @@ package ru.outsideproarts.oassist.core.provider
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.outsideproarts.oassist.core.model.FilePart
@@ -59,21 +60,36 @@ class FileWireTest {
         assertEquals("audio/m4a", normalizeFileMime("audio/mp4"))
         assertEquals("image/jpeg", normalizeFileMime("image/jpg"))
         assertEquals("application/pdf", normalizeFileMime("Application/X-PDF"))
+        assertEquals("text/tsv", normalizeFileMime("text/tab-separated-values"))
         // Неизвестный MIME остаётся собой — нормализация ничего не выдумывает.
         assertEquals("video/x-matroska", normalizeFileMime("video/x-matroska"))
+    }
+
+    @Test
+    fun androidAudioMimesReachOpenaiAsMp3OrWav() {
+        // audio/mpeg — штатный MIME Android/MediaStore для .mp3: он обязан
+        // уходить input_audio с форматом mp3, а не отбрасываться заметкой.
+        assertEquals("mp3", fileAudioFormat("audio/mpeg"))
+        assertEquals("mp3", fileAudioFormat("audio/x-mp3"))
+        assertEquals("wav", fileAudioFormat("audio/x-wav"))
+        assertTrue(ModelProtocol.OPENAI_COMPLETIONS.supportsFileMime("audio/mpeg"))
+        // А вот m4a OpenAI-протокол не принимает — честное «вне провода».
+        assertNull(fileAudioFormat("audio/m4a"))
     }
 
     @Test
     fun limitsFollowProviderDocumentation() {
         val mb = 1024 * 1024
 
-        // Gemini: 100 МБ на запрос inline-данных, PDF — 50 МБ.
+        // Gemini: лимит 100 МБ — на тело запроса с base64 (≈75 МБ сырых данных)
+        // минус резерв под текст и образы; PDF — 50 МБ тела (≈37 МБ сырых).
         val gemini = ModelProtocol.GEMINI_GENERATE.fileWireLimits()
-        assertEquals(100 * mb, gemini.maxFileBytes)
-        assertEquals(50 * mb, gemini.maxPdfBytes)
+        assertEquals(75 * mb - 4 * mb, gemini.maxFileBytes)
+        assertEquals(50 * mb / 4 * 3, gemini.maxPdfBytes)
+        assertEquals(gemini.maxFileBytes, gemini.maxTotalBytes)
         assertTrue(gemini.maxTotalBytes <= gemini.maxFileBytes)
 
-        // OpenAI: 50 МБ на файл и суммарно, аудио wav/mp3 — 25 МБ.
+        // OpenAI: 50 МБ на файл и суммарно (размеры самих файлов), аудио — 25 МБ.
         for (protocol in listOf(ModelProtocol.OPENAI_COMPLETIONS, ModelProtocol.OPENAI_RESPONSES)) {
             val limits = protocol.fileWireLimits()
             assertEquals(50 * mb, limits.maxFileBytes)
@@ -82,10 +98,12 @@ class FileWireTest {
             assertEquals(50 * mb, limits.maxTotalBytes)
         }
 
-        // Anthropic: PDF — 32 МБ, аудио не принимается вовсе.
+        // Anthropic: тело запроса 128 МБ с base64 (≈96 МБ сырых) минус резерв;
+        // аудио не принимается вовсе; 32 МБ на файл — консервативный кап.
         val anthropic = ModelProtocol.ANTHROPIC_MESSAGES.fileWireLimits()
         assertEquals(32 * mb, anthropic.maxPdfBytes)
         assertEquals(0, anthropic.maxAudioBytes)
+        assertEquals(128 * mb / 4 * 3 - 4 * mb, anthropic.maxTotalBytes)
     }
 
     @Test

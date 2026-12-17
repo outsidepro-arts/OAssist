@@ -48,6 +48,27 @@ class DialogKeyTest {
     }
 
     @Test
+    fun dialogKey_ignoresTrailingBudgetNotes() {
+        // Бюджеты (образов, файлов, голоса) дописывают заметки ретроактивно в
+        // старые сообщения: ключ не должен от них меняться — иначе каждый ход
+        // сбрасывает prompt cache и пиннинг заголовков агрегатора.
+        val clean = dialogKey(listOf(system, ChatMessage(ChatRole.USER, historyEnvelope("привет"))))
+        val noted = dialogKey(
+            listOf(
+                system,
+                ChatMessage(
+                    ChatRole.USER,
+                    historyEnvelope("привет\\n[вложение удалено из истории]\\n[вложения не переданы: провайдер отклонил запрос из-за размера]"),
+                ),
+            ),
+        )
+
+        assertEquals(clean, noted)
+        // А содержательное продолжение вопроса ключ меняет.
+        assertNotEquals(clean, dialogKey(listOf(system, ChatMessage(ChatRole.USER, historyEnvelope("привет, продолжение")))))
+    }
+
+    @Test
     fun dialogKey_plainTextUserMessageIsUsedAsIs() {
         val plain = dialogKey(listOf(system, ChatMessage(ChatRole.USER, "просто текст")))
 

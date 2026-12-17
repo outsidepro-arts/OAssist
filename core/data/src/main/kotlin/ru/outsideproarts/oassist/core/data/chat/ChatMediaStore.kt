@@ -64,7 +64,10 @@ class ChatMediaStore(private val root: File) {
         // повтор генерации пересылает те же байты из своей копии.
         val source = part.filePath
         val path = when {
-            source != null -> copyFile(chatId, target, source) ?: return null
+            // Пропавший staging-файл — сбой сохранения, а не тихая потеря
+            // вложения: ход не должен сохраниться без обещанных байтов.
+            source != null -> copyFile(chatId, target, source)
+                ?: throw IOException("Shared attachment is gone before save: $source")
             part.dataBase64.isNotEmpty() -> {
                 val data = decodeBase64(part.dataBase64) ?: return null
                 write(chatId, target, data)

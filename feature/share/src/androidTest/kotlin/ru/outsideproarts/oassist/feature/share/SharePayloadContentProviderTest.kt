@@ -202,6 +202,44 @@ class SharePayloadContentProviderTest {
         }
     }
 
+    /**
+     * Отмена загрузки посреди staging-копии удаляет недописанный файл:
+     * кэш приложения не растёт отменёнными вложениями.
+     */
+    @Test fun cancelWhileStagingFileDeletesPartialCopy() = runBlocking {
+        val provider = DelayedProvider()
+        val resolver = ContentResolver.wrap(provider)
+        val stagingDir = java.nio.file.Files.createTempDirectory("share-staging").toFile()
+        val owner = ViewModelStore()
+        val readFinished = CompletableDeferred<Unit>()
+        val vm = withContext(Dispatchers.Main) {
+            ShareSessionViewModel(null).also { owner.put("share", it) }
+        }
+        try {
+            withContext(Dispatchers.Main) {
+                vm.loadPayload {
+                    try {
+                        ShareAttachments(
+                            files = loadShareFiles(resolver, listOf(Uri.parse("content://share-test/image")), stagingDir),
+                        )
+                    } finally {
+                        readFinished.complete(Unit)
+                    }
+                }
+            }
+            assertTrue(
+                "ContentProvider stream did not enter read",
+                withTimeoutOrNull(10_000) { provider.readStarted.await(); true } ?: false,
+            )
+            withContext(Dispatchers.Main) { owner.clear() }
+            withTimeout(10_000) { readFinished.await() }
+            assertEquals(emptyList<String>(), stagingDir.listFiles().orEmpty().map { it.name })
+        } finally {
+            provider.pipe.forEach { runCatching { it.close() } }
+            withContext(Dispatchers.Main) { owner.clear() }
+        }
+    }
+
     /** Один URI отдаёт поток, падающий посреди чтения, второй — целый файл. */
     private class FailingStreamProvider : ContentProvider() {
         private val good = File.createTempFile("share-ok", ".pdf").apply { writeBytes("%PDF".toByteArray()) }

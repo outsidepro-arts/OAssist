@@ -192,18 +192,26 @@ internal fun dialogKey(messages: List<ChatMessage>): String {
  * Форма конверта меняется между запросами («текущий запрос» → «история», поля
  * адресации и контекста), а ключ диалога обязан оставаться прежним — иначе
  * пиннинг заголовков агрегатора (см. OpenCodeZen) сбрасывается на каждом ходе.
+ * Хвостовые заметки бюджетов («[вложение удалено из истории]») в ключ тоже не
+ * входят: они дописываются ретроактивно в старые сообщения при усечении.
  * Известный край: содержимое сообщения, выросшего за бюджет образов или
- * затронутого переносом закреплённых образов, меняется ретроактивно и ключ
- * с ним (см. ImageBudget/PinnedImages).
+ * затронутого переносом закреплённых образов, меняется ретроактивно в середине
+ * текста и ключ с ним (см. ImageBudget/PinnedImages).
  */
 private fun stableUserHead(content: String): String {
     val envelope = runCatching {
         Json.parseToJsonElement(content)
-    }.getOrNull() as? JsonObject ?: return content
+    }.getOrNull() as? JsonObject ?: return stripRemovalNotes(content)
     val request = (envelope["request"] as? JsonPrimitive)?.takeIf { it.isString }?.content
     val history = (envelope["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-    return request ?: history ?: content
+    return stripRemovalNotes(request ?: history ?: content)
 }
+
+/** Хвостовые заметки бюджетов в конце текста (см. [stableUserHead]). */
+private fun stripRemovalNotes(text: String): String =
+    text.lines().dropLastWhile { it.trim().matches(REMOVAL_NOTE_LINE) }.joinToString("\n")
+
+private val REMOVAL_NOTE_LINE = Regex("""\[[^\[\]]*(удалено|не передан[оы])[^\[\]]*]""")
 
 /**
  * Резолв секретов профиля: plaintext только в [ProviderAuth] (CharArray),

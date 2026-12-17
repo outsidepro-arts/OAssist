@@ -4,8 +4,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import ru.outsideproarts.oassist.core.model.ChatMessage
+import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.provider.ChatChunk
+import ru.outsideproarts.oassist.core.provider.fileWireLimits
 import ru.outsideproarts.oassist.core.provider.isPayloadTooLarge
+import ru.outsideproarts.oassist.core.provider.supportsFileMime
 
 /** Заметка модели о вырезанном аудио (как [IMAGE_REMOVED_NOTE] — идёт в контекст, не в UI). */
 const val AUDIO_REMOVED_NOTE = "[голосовое сообщение удалено из истории]"
@@ -56,18 +59,24 @@ fun trimHistoryFiles(messages: List<ChatMessage>): List<ChatMessage> {
  * `FileWireLimits`), а вложения — текущий ход, закреплённые референсы и файл
  * прошлого хода — вместе могут его ломать. Приоритет сохранения: текущий ход
  * → закреплённые (свежие первыми) → остальные (свежие первыми); невлезшее
- * уходит с заметкой [FILE_REMOVED_NOTE].
+ * уходит с заметкой [FILE_REMOVED_NOTE]. Резка пофайловая: мелкое вложение
+ * доезжает, даже если рядом не влезло крупное.
  *
- * [limits] — лимиты протокола запроса (`ModelClient.resolvedProtocol`); null
- * (клиент без роутинга) — бюджет не утверждаем. При фолбэке запроса на другой
- * провод его более жёсткие лимиты отрабатывает отказ провайдера.
+ * Бюджет тратят только файлы, которые провод увезёт байтами (см.
+ * `supportsFileMime`): формат вне провода не считается — его ждёт заметка
+ * маппера, и UI Share обещает то же самое.
+ *
+ * [protocol] — провод, которым пойдёт запрос (`ModelClient.resolvedProtocol`);
+ * null (клиент без роутинга) — бюджет не утверждаем. При фолбэке запроса на
+ * другой провод его более жёсткие лимиты отрабатывает отказ провайдера.
  */
 fun enforceFileBudget(
     messages: List<ChatMessage>,
     currentUserIndex: Int,
-    limits: ru.outsideproarts.oassist.core.provider.FileWireLimits?,
+    protocol: ModelProtocol?,
 ): List<ChatMessage> {
-    if (limits == null) return messages
+    val wire = protocol ?: return messages
+    val limits = wire.fileWireLimits()
     val withFiles = messages.indices.filter { messages[it].files.isNotEmpty() }
     if (withFiles.isEmpty()) return messages
     val priority = buildList {
@@ -75,20 +84,34 @@ fun enforceFileBudget(
         addAll(withFiles.filter { it != currentUserIndex && messages[it].pin != null }.asReversed())
         addAll(withFiles.filter { it != currentUserIndex && messages[it].pin == null }.asReversed())
     }
+    val kept = Array(messages.size) { BooleanArray(messages[it].files.size) }
     var totalBytes = 0L
-    val kept = mutableSetOf<Int>()
     for (index in priority) {
-        val bytes = messages[index].files.sumOf { it.byteSize }
-        if (totalBytes + bytes <= limits.maxTotalBytes) {
-            totalBytes += bytes
-            kept.add(index)
+        val files = messages[index].files
+        for (fileIndex in files.indices) {
+            val file = files[fileIndex]
+            // Вне провода — не наш бюджет: такой файл получит заметку маппера.
+            if (!wire.supportsFileMime(file.mimeType)) continue
+            val maxBytes = limits.maxBytesFor(file.mimeType).toLong()
+            val size = file.byteSize
+            if (maxBytes > 0 && size <= maxBytes && totalBytes + size <= limits.maxTotalBytes) {
+                totalBytes += size
+                kept[index][fileIndex] = true
+            }
         }
     }
     return messages.mapIndexed { index, message ->
-        if (message.files.isEmpty() || index in kept) {
+        if (message.files.isEmpty()) return@mapIndexed message
+        val deliverable = message.files.count { wire.supportsFileMime(it.mimeType) }
+        if (kept[index].count { it } == deliverable) {
             message
         } else {
-            message.copy(files = emptyList(), content = message.content + "\n" + FILE_REMOVED_NOTE)
+            message.copy(
+                files = message.files.filterIndexed { fileIndex, file ->
+                    !wire.supportsFileMime(file.mimeType) || kept[index][fileIndex]
+                },
+                content = message.content + "\n" + FILE_REMOVED_NOTE,
+            )
         }
     }
 }

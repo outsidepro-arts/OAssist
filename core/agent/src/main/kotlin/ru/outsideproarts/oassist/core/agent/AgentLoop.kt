@@ -25,7 +25,6 @@ import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.model.ContextData
 import ru.outsideproarts.oassist.core.model.ModelUserInput
 import ru.outsideproarts.oassist.core.provider.ModelClient
-import ru.outsideproarts.oassist.core.provider.fileWireLimits
 import ru.outsideproarts.oassist.core.provider.openai.ToolFunctionSchemaDto
 import ru.outsideproarts.oassist.core.provider.openai.ToolSchemaDto
 import ru.outsideproarts.oassist.core.provider.retryEarlyFailure
@@ -148,7 +147,7 @@ class AgentLoop(
         val currentUserIndex = history.size
         // Бюджет файлов запроса — по протоколу, которым пойдёт запрос (как
         // предупреждения Share о недоставке вложений).
-        val fileLimits = modelClient.resolvedProtocol(modelId)?.fileWireLimits()
+        val fileProtocol = modelClient.resolvedProtocol(modelId)
         val turnStart = messages.size
         var turnDelivered = false
         var startedCallId: String? = null
@@ -210,7 +209,7 @@ class AgentLoop(
             }
             // Файлы — по бюджету запроса: текущий ход и закреплённые референсы
             // важнее прошлых вложений, невлезшее уходит заметкой.
-            val fileBudgeted = enforceFileBudget(budgetedMessages, currentUserIndex, fileLimits)
+            val fileBudgeted = enforceFileBudget(budgetedMessages, currentUserIndex, fileProtocol)
             // Закреплённые образы истории — в текущее сообщение: свежая позиция
             // гарантирует, что модель увидит референс (см. hoistPinnedImages).
             val hoisted = hoistPinnedImages(fileBudgeted, currentUserIndex)

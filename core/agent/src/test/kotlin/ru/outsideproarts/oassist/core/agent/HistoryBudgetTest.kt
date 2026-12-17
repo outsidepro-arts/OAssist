@@ -1,13 +1,16 @@
 package ru.outsideproarts.oassist.core.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.outsideproarts.oassist.core.model.AudioPart
 import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.model.FilePart
 import ru.outsideproarts.oassist.core.model.MessagePin
+import ru.outsideproarts.oassist.core.model.ModelProtocol
 
 class HistoryBudgetTest {
 
@@ -106,7 +109,9 @@ class HistoryBudgetTest {
         val pinned = ChatMessage(ChatRole.USER, "референс", files = bigFiles("pin.pdf", 25 * mb), pin = MessagePin("см. схему"))
         val current = ChatMessage(ChatRole.USER, "вопрос", files = bigFiles("new.pdf", 20 * mb))
 
-        val trimmed = enforceFileBudget(listOf(old, pinned, current), currentUserIndex = 2, limits = limitsOf(50 * mb))
+        // OpenAI: 50 МБ суммарно на файлы запроса.
+        val trimmed = enforceFileBudget(listOf(old, pinned, current), currentUserIndex = 2,
+            protocol = ModelProtocol.OPENAI_COMPLETIONS)
 
         // Текущий ход и закреплённый референс влезли в бюджет; старое — нет.
         assertEquals(bigFiles("new.pdf", 20 * mb), trimmed[2].files)
@@ -123,26 +128,55 @@ class HistoryBudgetTest {
         val current = ChatMessage(ChatRole.USER, "вопрос")
 
         val trimmed = enforceFileBudget(listOf(pinned, ChatMessage(ChatRole.ASSISTANT, "ок"), newer, current),
-            currentUserIndex = 3, limits = limitsOf(50 * mb))
+            currentUserIndex = 3, protocol = ModelProtocol.OPENAI_COMPLETIONS)
 
         assertEquals(1, trimmed[0].files.size)
         assertEquals(emptyList<FilePart>(), trimmed[2].files)
     }
 
     @Test
+    fun fileBudgetTrimsPerFileNotWholeMessage() {
+        val mb = 1024 * 1024L
+        // Резка пофайловая и в порядке списка — как обещает UI Share: первое
+        // вложение уезжает, второе получает заметку, а не снимается всё разом.
+        val files = listOf(
+            FilePart("huge.pdf", "application/pdf", filePath = "/tmp/h", sizeBytes = 45 * mb),
+            FilePart("small.pdf", "application/pdf", filePath = "/tmp/s", sizeBytes = 10 * mb),
+        )
+        val current = ChatMessage(ChatRole.USER, "вопрос", files = files)
+
+        val trimmed = enforceFileBudget(listOf(current), currentUserIndex = 0,
+            protocol = ModelProtocol.OPENAI_COMPLETIONS)
+
+        // 45 МБ в бюджете (50 МБ), следующие 10 МБ — уже нет.
+        assertEquals(listOf(files[0]), trimmed[0].files)
+        assertTrue(trimmed[0].content.contains(FILE_REMOVED_NOTE.trim()))
+    }
+
+    @Test
+    fun fileBudgetIgnoresFormatsOutsideWire() {
+        val mb = 1024 * 1024L
+        // Видео OpenAI-провод не увезёт: заметку добавит маппер, бюджет оно
+        // не тратит — PDF обязан уехать.
+        val files = listOf(
+            FilePart("clip.mp4", "video/mp4", filePath = "/tmp/v", sizeBytes = 40 * mb),
+            FilePart("doc.pdf", "application/pdf", filePath = "/tmp/d", sizeBytes = 30 * mb),
+        )
+        val current = ChatMessage(ChatRole.USER, "вопрос", files = files)
+
+        val trimmed = enforceFileBudget(listOf(current), currentUserIndex = 0,
+            protocol = ModelProtocol.OPENAI_COMPLETIONS)
+
+        assertEquals(files, trimmed[0].files)
+        assertFalse(trimmed[0].content.contains(FILE_REMOVED_NOTE.trim()))
+    }
+
+    @Test
     fun fileBudgetWithoutLimitsKeepsEverything() {
         val mb = 1024 * 1024L
         val messages = listOf(ChatMessage(ChatRole.USER, "вопрос", files = bigFiles("huge.pdf", 500 * mb)))
-        assertEquals(messages, enforceFileBudget(messages, currentUserIndex = 0, limits = null))
+        assertEquals(messages, enforceFileBudget(messages, currentUserIndex = 0, protocol = null))
     }
-
-    private fun limitsOf(totalBytes: Long) =
-        ru.outsideproarts.oassist.core.provider.FileWireLimits(
-            maxFileBytes = totalBytes.toInt(),
-            maxPdfBytes = totalBytes.toInt(),
-            maxAudioBytes = totalBytes.toInt(),
-            maxTotalBytes = totalBytes.toInt(),
-        )
 
     @Test
     fun withoutFiles_untouched() {

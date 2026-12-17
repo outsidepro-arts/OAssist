@@ -116,8 +116,9 @@ internal class StreamingJsonBody(
 
     private fun computeContentLength(): Long? {
         var total = template.toByteArray(Charsets.UTF_8).size.toLong()
-        for (part in streamed) {
-            val token = streamToken(part)
+        // По уникальным токенам: одно вложение в разных сообщениях (закреплённом
+        // и текущем) несёт один токен и один раз прибавляет свой base64.
+        for ((token, part) in streamed.associateBy { streamToken(it) }) {
             val occurrences = template.split(token).size - 1
             if (occurrences == 0) continue
             val bytes = part.byteSize
