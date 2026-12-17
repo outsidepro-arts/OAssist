@@ -1055,6 +1055,17 @@ class ShareSessionViewModelTest {
             visionEnabled = true,
         )
         assertFalse(plain.contentDesc.contains("Advisory"))
+        // Изображений в ходе нет — строка недоставки «зрение отключено» не
+        // появляется даже при vision=false (guard по числу изображений).
+        val noImages = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            emptyList(),
+            visionEnabled = false,
+        )
+        assertFalse(noImages.contentDesc.contains("ImagesVisionOff"))
     }
 
     @Test fun buildShareAskAdvisoryStaysSilentWhenWireWillNotDeliver() {
@@ -1124,6 +1135,12 @@ class ShareSessionViewModelTest {
         assertEquals(
             R.string.share_images_skip_vision_disabled,
             imagesDeliveryWarning(false, 1, notDeclared),
+        )
+        // Модель не найдена в каталоге (support = null) — но агент всё равно
+        // режет при vision=false: панель обязана сказать, а не молчать.
+        assertEquals(
+            R.string.share_images_skip_vision_disabled,
+            imagesDeliveryWarning(false, 1, null),
         )
         // Зрение включено — advisory каталога либо молчание.
         assertEquals(R.string.share_file_model_image_advisory, imagesDeliveryWarning(true, 1, notDeclared))

@@ -155,5 +155,10 @@ class ShareAskAdvisoryAndroidTest {
         assertTrue(unknown.contentDesc.contains("Изображение: content://share-test/pic"))
         assertTrue(unknown.contentDesc.contains("AdvisoryImages"))
         assertFalse(unknown.contentDesc.contains("ImagesVisionOff"))
+        // Флаг неизвестен и изображения заявлены — полное молчание.
+        val unknownDeclared = ask(declared, visionEnabled = null)
+        assertTrue(unknownDeclared.contentDesc.contains("Изображение: content://share-test/pic"))
+        assertFalse(unknownDeclared.contentDesc.contains("AdvisoryImages"))
+        assertFalse(unknownDeclared.contentDesc.contains("ImagesVisionOff"))
     }
 }

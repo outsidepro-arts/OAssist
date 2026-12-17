@@ -683,13 +683,19 @@ private data class FileDeliveryHints(
     val protocol: ModelProtocol?,
     val support: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
     /**
-     * Флаг «Зрение» модели — тот же расчёт, что у AgentLoop (AppGraph):
+     * Флаг «Зрение» модели — правило обязано совпадать с AppGraph.agentFor:
      * false — агент вырезает образы с IMAGE_DISABLED_NOTE.
      */
     val visionEnabled: Boolean,
 )
 
-/** Снапшот подсказок доставки для режима SHARE; сбой чтения — null-подсказки. */
+/**
+ * Снапшот подсказок доставки для режима SHARE. Семантика сбоев разная по
+ * историческим причинам: protocol/support при сбое чтения — null (молчим),
+ * а флаг «Зрение» схлопывается в false — как и у агента при тех же условиях
+ * (modelInfo не прочитан → capabilities нет → образы режутся), поэтому панель
+ * утверждает «не будет отправлено» ровно тогда, когда режет агент.
+ */
 private suspend fun readFileDeliveryHints(factory: AgentFactory): FileDeliveryHints {
     val modelInfo = runCatching {
         factory.modelInfo(ru.outsideproarts.oassist.core.model.AssistMode.SHARE)
@@ -1478,14 +1484,21 @@ internal fun fileModelAdvisory(
 
 /**
  * Advisory каталога моделей для списка изображений-вложений хода (путь
- * `ImagePart` в Share): одна категория IMAGE на весь список. Изображения
- * уезжают на любом проводе — предупреждение никогда их не режет.
+ * `ImagePart` в Share): одна категория IMAGE на весь список. Само по себе
+ * предупреждение каталога ничего не режет (доставку изображений решают флаг
+ * «Зрение» и агент, см. [imagesDeliveryWarning]).
  */
 internal fun imagesModelAdvisory(
     imageCount: Int,
     support: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
 ): ru.outsideproarts.oassist.core.provider.ModelFileAdvisory? =
     if (imageCount == 0) null else support.imagesAdvisory()
+
+/**
+ * Изображения хода не уйдут в модель (агент вырезает их с заметкой): признак
+ * один для статуса и severity панели — чтобы текст и цвет не разъезжались.
+ */
+internal fun imagesDeliverySkips(visionEnabled: Boolean?): Boolean = visionEnabled == false
 
 /**
  * Статус изображений хода для панели и описания запроса. Недоставка важнее
@@ -1500,7 +1513,7 @@ internal fun imagesDeliveryWarning(
     support: ru.outsideproarts.oassist.core.provider.ModelFileSupport?,
 ): Int? = when {
     imageCount == 0 -> null
-    visionEnabled == false -> R.string.share_images_skip_vision_disabled
+    imagesDeliverySkips(visionEnabled) -> R.string.share_images_skip_vision_disabled
     imagesModelAdvisory(imageCount, support) != null -> R.string.share_file_model_image_advisory
     else -> null
 }
@@ -1598,7 +1611,7 @@ private fun ShareReceivedPanel(
                 Text(
                     text = stringResource(imagesWarning),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (fileVisionEnabled == false) {
+                    color = if (imagesDeliverySkips(fileVisionEnabled)) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.tertiary
