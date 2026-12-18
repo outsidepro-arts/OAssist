@@ -25,8 +25,8 @@ import ru.outsideproarts.oassist.core.data.secret.SecretStore
 /**
  * Сборка слоя данных. Ручной DI, вызывается из AppGraph.
  *
- * [deviceContext] — device-protected storage: секреты и настройки доступны
- * до первой разблокировки (ассистент с экрана блокировки).
+ * [deviceContext] — device-protected storage: настройки и секреты не зависят
+ * от разблокировки пользователя (миграции при смене контекста нет).
  * [credentialContext] — обычное хранилище: история диалогов.
  */
 class DataContainer(
