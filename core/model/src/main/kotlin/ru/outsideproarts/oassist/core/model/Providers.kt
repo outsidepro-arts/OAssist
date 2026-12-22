@@ -380,6 +380,8 @@ data class ModeConfig(
     val soundEnabled: Boolean? = null,
     /** Автосохранение новых диалогов в список чатов; null — legacy, трактуется как включено. */
     val autoSaveChats: Boolean? = null,
+    /** Сжатие видео перед отправкой модели; null — legacy, трактуется как [VideoCompression.STANDARD]. */
+    val videoCompression: VideoCompression? = null,
 ) {
     companion object {
         fun default(mode: AssistMode): ModeConfig = when (mode) {
@@ -399,6 +401,28 @@ data class ModeConfig(
 
     /** Автосохранение диалогов по умолчанию для [autoSaveChats]: null — включено. */
     fun effectiveAutoSaveChats(): Boolean = autoSaveChats ?: true
+
+    /** Сжатие видео с учётом старых конфигов без поля [videoCompression]: дефолт — [VideoCompression.STANDARD]. */
+    fun effectiveVideoCompression(): VideoCompression = videoCompression ?: VideoCompression.STANDARD
+}
+
+/**
+ * Сжатие видео перед отправкой модели (настройка режима SHARE). Параметры
+ * кодирования — в пресетах `core/provider` (см. `VideoCompressionPreset.of`).
+ */
+@Serializable
+enum class VideoCompression {
+    /** Без сжатия: модель получает оригинал (большие файлы упираются в лимиты проводов). */
+    OFF,
+
+    /** 720p, 24 к/с — качество ближе к исходному, файл крупнее. */
+    LIGHT,
+
+    /** 480p, 15 к/с — компактный «клип для модели»; значение по умолчанию. */
+    STANDARD,
+
+    /** 360p, 12 к/с — минимальный размер для больших видео и слабых каналов. */
+    STRONG,
 }
 
 /** Возможности модели — из ответа провайдера или пробы, правятся вручную. */
@@ -429,6 +453,22 @@ data class ModelInfo(
     val supportedGenerationMethods: List<String>? = null,
     /** Provider-declared Anthropic modes; independent of the user's capability flags. */
     val anthropicThinking: AnthropicThinkingCapabilities? = null,
+    /**
+     * Провайдер-заявленные входные модальности (`architecture.input_modalities`
+     * листингов OpenRouter-стиля, напр. Polza); null — листинг не сообщил.
+     * Факт модели для advisory и доставки; незаявленное не значит «нет».
+     */
+    val inputModalities: Set<String>? = null,
+    /**
+     * Провайдер-заявленные пути API модели (`endpoints` листинга); null — не
+     * сообщил. Используются для выбора проводного протокола точнее эвристики.
+     */
+    val catalogEndpoints: List<String>? = null,
+    /**
+     * Провайдер-заявленные параметры запроса (`top_provider.supported_parameters`);
+     * null — листинг не сообщил.
+     */
+    val declaredParameters: Set<String>? = null,
 ) {
     /** Unknown metadata is not evidence of incompatibility; never infer purpose from an ID. */
     val isChatCompatible: Boolean

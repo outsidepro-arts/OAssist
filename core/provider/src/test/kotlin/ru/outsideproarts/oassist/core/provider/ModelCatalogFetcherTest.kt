@@ -11,6 +11,7 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.outsideproarts.oassist.core.model.AuthScheme
@@ -163,6 +164,38 @@ class ModelCatalogFetcherTest {
             val models = fetchModelCatalog(endpoint("https://h.test"), engine)
             assertEquals(listOf(false, true, true, true, true, false), models.map { it.isChatCompatible })
         } finally { engine.close() }
+    }
+
+    @Test
+    fun dataPages_parseProviderDeclaredFacts() = runTest {
+        val engine = http {
+            respond(
+                """
+                {"data":[
+                  {"id":"google/gemini-3.8-flash","object":"model","name":"Google: Gemini 3.8 Flash","type":"chat",
+                   "architecture":{"input_modalities":["text","image","video","file","audio"],"output_modalities":["text"]},
+                   "top_provider":{"supported_parameters":["tools","reasoning","temperature"]},
+                   "endpoints":["/api/v1/chat/completions"]},
+                  {"id":"openai/gpt-4o","object":"model","name":"GPT-4o","type":"chat",
+                   "endpoints":[{"path":"/api/v1/chat/completions"}]}
+                ]}
+                """.trimIndent(),
+                headers = headersOf("Content-Type", "application/json"),
+            )
+        }
+        val models = fetchModelCatalog(endpoint("https://h.test/v1"), engine)
+
+        // Факты листингов OpenRouter-стиля (Polza и др.): модальности, параметры,
+        // endpoints — источник правды для advisory и выбора провода.
+        val gemini = models.first { it.id == "google/gemini-3.8-flash" }
+        assertEquals(setOf("text", "image", "video", "file", "audio"), gemini.inputModalities)
+        assertEquals(listOf("/api/v1/chat/completions"), gemini.catalogEndpoints)
+        assertEquals(setOf("tools", "reasoning", "temperature"), gemini.declaredParameters)
+        // Официальный формат без расширенных полей — «нет данных», не «нет поддержки».
+        val gpt = models.first { it.id == "openai/gpt-4o" }
+        assertNull(gpt.inputModalities)
+        assertNull(gpt.catalogEndpoints)
+        assertNull(gpt.declaredParameters)
     }
 
     private fun endpoint(

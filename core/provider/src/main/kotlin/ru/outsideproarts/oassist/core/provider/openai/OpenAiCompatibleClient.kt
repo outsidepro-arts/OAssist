@@ -39,7 +39,12 @@ import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.provider.EndpointConfig
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import ru.outsideproarts.oassist.core.provider.ModelClient
-import ru.outsideproarts.oassist.core.provider.OPENAI_AUDIO_FILE_FORMATS
+import ru.outsideproarts.oassist.core.provider.declaredFileSupport
+import ru.outsideproarts.oassist.core.provider.declaredVideo
+import ru.outsideproarts.oassist.core.provider.fileAudioFormat
+import ru.outsideproarts.oassist.core.provider.deliversFileMime
+import ru.outsideproarts.oassist.core.provider.isVideoMime
+import ru.outsideproarts.oassist.core.provider.wirePayload
 import ru.outsideproarts.oassist.core.provider.ProviderAuth
 import ru.outsideproarts.oassist.core.provider.ProviderError
 import ru.outsideproarts.oassist.core.provider.ProviderJson
@@ -52,11 +57,13 @@ import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
 import ru.outsideproarts.oassist.core.provider.isProtocolUnsupportedMessage
 import ru.outsideproarts.oassist.core.provider.resolveProviderAuth
 import ru.outsideproarts.oassist.core.provider.supportsFileMime
+import ru.outsideproarts.oassist.core.provider.streamedFiles
 import ru.outsideproarts.oassist.core.provider.withRateLimits
 
 class OpenAiCompatibleClient internal constructor(
     private val endpoint: EndpointConfig,
     private val http: HttpClient,
+    private val modelInfo: suspend (modelId: String) -> ModelInfo? = { null },
 ) : ModelClient {
     override fun diagnosticSecrets(): Collection<String> = endpoint.diagnosticSecrets()
 
@@ -106,9 +113,13 @@ class OpenAiCompatibleClient internal constructor(
         val chatUrl = URLBuilder(endpoint.baseUrl).apply {
             appendPathSegments("chat", "completions")
         }.buildString()
+        // Видео уезжает `video_url`-частью только когда модель заявила видео
+        // в листинге провайдера (единый предикат с панелью и бюджетом —
+        // см. ModelFileSupport.declaredVideo).
+        val declaredVideo = modelInfo(modelId)?.declaredFileSupport().declaredVideo()
         val requestDto = ChatRequestDto(
             model = modelId,
-            messages = messages.flatMap { it.toDtos() },
+            messages = messages.flatMap { it.toDtos(declaredVideo) },
             stream = true,
             tools = tools.ifEmpty { null },
             // OpenAI шлёт usage только по запросу (финальный чанк с пустым choices);
@@ -123,7 +134,7 @@ class OpenAiCompatibleClient internal constructor(
                 url.takeFrom(chatUrl)
                 applyAuth(dialogKey = dialogKey(messages))
                 contentType(ContentType.Application.Json)
-                setBodyDecorated(endpoint, requestDto, diagnosticParent)
+                setBodyDecorated(endpoint, requestDto, diagnosticParent, messages.streamedFiles())
             },
         ) {
             val assembler = ToolCallAssembler()
@@ -255,31 +266,44 @@ class OpenAiCompatibleClient internal constructor(
         }
 
         /**
-         * Файл в chat completions: wav/mp3 — `input_audio`, PDF — `file` c `file_data`.
-         * Остальное (видео и пр.) провод не принимает — см. [filesUnsupportedNote].
+         * Файл в chat completions: wav/mp3 — `input_audio`, PDF — `file` c
+         * `file_data`, видео при заявленной поддержке моделью — `video_url` с
+         * data URI (де-факто расширение агрегаторов; живой тест Polza 2026-12:
+         * base64 MP4 принят и обработан). Остальное провод не принимает —
+         * см. [filesUnsupportedNote].
          */
-        private fun fileWirePart(file: ru.outsideproarts.oassist.core.model.FilePart): JsonObject = buildJsonObject {
-            val audioFormat = OPENAI_AUDIO_FILE_FORMATS[file.mimeType]
-            if (audioFormat != null) {
-                put("type", "input_audio")
-                put("input_audio", buildJsonObject {
-                    put("data", file.dataBase64)
-                    put("format", audioFormat)
-                })
-            } else {
-                put("type", "file")
-                put("file", buildJsonObject {
-                    put("filename", file.name)
-                    put("file_data", file.dataUri())
-                })
+        private fun fileWirePart(file: ru.outsideproarts.oassist.core.model.FilePart, declaredVideo: Boolean): JsonObject =
+            buildJsonObject {
+                val audioFormat = fileAudioFormat(file.mimeType)
+                when {
+                    audioFormat != null -> {
+                        put("type", "input_audio")
+                        put("input_audio", buildJsonObject {
+                            put("data", file.wirePayload())
+                            put("format", audioFormat)
+                        })
+                    }
+                    isVideoMime(file.mimeType) && declaredVideo -> {
+                        put("type", "video_url")
+                        put("video_url", buildJsonObject {
+                            put("url", file.dataUri())
+                        })
+                    }
+                    else -> {
+                        put("type", "file")
+                        put("file", buildJsonObject {
+                            put("filename", file.name)
+                            put("file_data", file.dataUri())
+                        })
+                    }
+                }
             }
-        }
 
-        internal fun ChatMessage.toDto(): ChatMessageDto {
+        internal fun ChatMessage.toDto(declaredVideo: Boolean = false): ChatMessageDto {
             // Файлы вне возможностей провода байтами не уходят — вместо них
             // заметка в тексте, чтобы модель не выдумывала содержимое.
             val (wireFiles, droppedFiles) = files.partition {
-                ModelProtocol.OPENAI_COMPLETIONS.supportsFileMime(it.mimeType)
+                ModelProtocol.OPENAI_COMPLETIONS.deliversFileMime(it.mimeType, declaredVideo)
             }
             val textBody = content + filesUnsupportedNote(droppedFiles)
             return ChatMessageDto(
@@ -311,7 +335,7 @@ class OpenAiCompatibleClient internal constructor(
                                 })
                             })
                         }
-                        wireFiles.forEach { file -> add(fileWirePart(file)) }
+                        wireFiles.forEach { file -> add(fileWirePart(file, declaredVideo)) }
                     }
                     else -> textBody.takeIf { it.isNotEmpty() }?.let { JsonPrimitive(it) }
                 },
@@ -332,9 +356,9 @@ class OpenAiCompatibleClient internal constructor(
          * Tool-сообщение с образами в OpenAI не отправить (контент tool-роли — только текст),
          * поэтому образы следом уходят отдельным user-сообщением.
          */
-        internal fun ChatMessage.toDtos(): List<ChatMessageDto> {
-            if (role != ChatRole.TOOL || images.isEmpty()) return listOf(toDto())
-            val toolDto = copy(images = emptyList()).toDto()
+        internal fun ChatMessage.toDtos(declaredVideo: Boolean = false): List<ChatMessageDto> {
+            if (role != ChatRole.TOOL || images.isEmpty()) return listOf(toDto(declaredVideo))
+            val toolDto = copy(images = emptyList()).toDto(declaredVideo)
             val imageDto = ChatMessageDto(
                 role = "user",
                 content = buildJsonArray {

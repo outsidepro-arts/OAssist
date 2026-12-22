@@ -75,6 +75,55 @@ class ShareSessionViewModelTest {
         dispatcher.scheduler.runCurrent()
     }
 
+    @Test fun sendIsBlockedWhileVideoCompresses() = runTest(dispatcher) {
+        val vm = vm()
+        ready(vm)
+        assertTrue(vm.canSend)
+        // Сжатие видео — часть загрузки вложений: отправка не должна уходить,
+        // пока файлы ещё готовятся.
+        vm.videoCompression(42)
+        assertFalse(vm.canSend)
+        vm.ask(request())
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        // Отложенная отправка (очередь офлайн-повтора) блокируется тем же guard'ом.
+        vm.deferAsk(request())
+        runCurrent()
+        assertFalse(vm.isStreaming)
+        vm.videoCompression(null)
+        assertTrue(vm.canSend)
+        vm.ask(request())
+        runCurrent()
+        assertEquals(1, requests.size)
+    }
+
+    @Test fun turnRegenerationIsBlockedWhileVideoCompresses() = runTest(dispatcher) {
+        val vm = vm()
+        ready(vm)
+        // «Повторить генерацию» — тоже отправка: на время сжатия не уходит и она.
+        vm.videoCompression(10)
+        vm.regenerateTurn("turn", request())
+        runCurrent()
+        assertFalse(vm.isStreaming)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test fun turnRegenerationWaitsForAttachmentsToLoad() = runTest(dispatcher) {
+        // Окна загрузки без активного сжатия (изображения, текст, staging между
+        // видео) — не лазейка: отправка закрыта, пока вложения готовятся.
+        val vm = vm()
+        val release = CompletableDeferred<Unit>()
+        vm.loadPayload { release.await(); ShareAttachments() }
+        runCurrent()
+        vm.regenerateTurn("turn", request())
+        vm.regenerateActive()
+        runCurrent()
+        assertFalse(vm.isStreaming)
+        assertTrue(requests.isEmpty())
+        release.complete(Unit)
+        runCurrent()
+    }
+
     @Test fun delayedPayloadBlocksModelAndSnapshotMatchesSavedAndReopenedImages() = runTest(dispatcher) {
         val vm = vm()
         val release = CompletableDeferred<List<ImagePart>>()
@@ -154,8 +203,11 @@ class ShareSessionViewModelTest {
             fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
         )
-        val regenerated = shareAskOf(SharePayload(null, emptyList(), emptyList()), templates, emptyList(), vm.turns.single().turn)
+        val regenerated = shareAskOf(SharePayload(null, emptyList(), emptyList()), templates, emptyList(), vm.turns.single().turn, visionEnabled = true)
         assertEquals(listOf(turnFile), regenerated.files)
         assertEquals("Файл: turn.pdf", regenerated.contentDesc)
 
@@ -761,12 +813,15 @@ class ShareSessionViewModelTest {
             fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
         )
         val payload = SharePayload("shared text", emptyList(), emptyList())
         val textFile = SharedFile("notes.txt", "text/plain", text = "общий текст")
-        vm.ask(buildShareAsk(payload, "первый вопрос", templates, emptyList(), listOf(textFile)))
+        vm.ask(buildShareAsk(payload, "первый вопрос", templates, emptyList(), listOf(textFile), visionEnabled = true))
         runCurrent()
-        vm.ask(buildShareAsk(payload, "второй вопрос", templates, emptyList(), listOf(textFile)))
+        vm.ask(buildShareAsk(payload, "второй вопрос", templates, emptyList(), listOf(textFile), visionEnabled = true))
         runCurrent()
 
         // Вопрос уходит сырым текстом (как в Chat); общий контент — один раз
@@ -789,6 +844,9 @@ class ShareSessionViewModelTest {
             fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
             fileTooMany = "Лишний: %1\$s (%2\$d)\n",
             fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
         )
         val files = listOf(
             SharedFile("big.mp4", "video/mpeg", unavailable = SharedFileUnavailable.TOO_LARGE),
@@ -798,20 +856,129 @@ class ShareSessionViewModelTest {
             // Legacy-файл без причины — как нечитаемый, сборка запроса не падает.
             SharedFile("gone.dat", "application/octet-stream"),
         )
-        val desc = buildShareAsk(SharePayload(null, emptyList(), emptyList()), "вопрос", templates, emptyList(), files)
-            .contentDesc
-        assertTrue(desc.contains("Большой: big.mp4 (video/mpeg) (4)"))
-        assertTrue(desc.contains("Суммарно: sum.pdf (application/pdf) (8)"))
-        assertTrue(desc.contains("Лишний: extra.bin (application/octet-stream) (4)"))
+        val desc = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            files,
+            protocol = ModelProtocol.OPENAI_COMPLETIONS,
+            visionEnabled = true,
+        ).contentDesc
+        // Числа в заметках — настоящие лимиты провода (OpenAI: 50 МБ на файл
+        // и суммарно), а не выдуманные капы приложения.
+        assertTrue(desc.contains("Большой: big.mp4 (video/mpeg) (50)"))
+        assertTrue(desc.contains("Суммарно: sum.pdf (application/pdf) (50)"))
+        assertTrue(desc.contains("Лишний: extra.bin (application/octet-stream) (10)"))
         assertTrue(desc.contains("Нечитаемый: bad.bin (application/octet-stream)"))
         assertTrue(desc.contains("Нечитаемый: gone.dat (application/octet-stream)"))
     }
 
+    @Test fun filesBeyondProtocolLimitsAreNotedAndNotAttached() {
+        val templates = SharePromptTemplates(
+            text = "Текст: %1\$s\n",
+            image = "Изображение: %1\$s\n",
+            file = "Файл: %1\$s\n",
+            fileText = "Файл %1\$s:\n%2\$s\n",
+            fileTooLarge = "Большой: %1\$s (%2\$d)\n",
+            fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
+            fileTooMany = "Лишний: %1\$s (%2\$d)\n",
+            fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
+        )
+        val mb = 1024 * 1024L
+        fun file(name: String, mime: String, bytes: Long) = SharedFile(
+            name,
+            mime,
+            part = FilePart(name, mime, filePath = "/tmp/$name", sizeBytes = bytes),
+        )
+        val files = listOf(
+            file("ok.pdf", "application/pdf", 10 * mb),
+            // PDF больше лимита провода (32 МБ у Anthropic) — не уходит.
+            file("huge.pdf", "application/pdf", 40 * mb),
+            file("second.pdf", "application/pdf", 10 * mb),
+        )
+
+        val ask = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            files,
+            protocol = ModelProtocol.ANTHROPIC_MESSAGES,
+            visionEnabled = true,
+        )
+        // В запрос уходят только файлы в лимитах; большой получает заметку.
+        assertEquals(listOf("ok.pdf", "second.pdf"), ask.files.map { it.name })
+        assertTrue(ask.contentDesc.contains("Большой: huge.pdf (application/pdf) (32)"))
+
+        // Суммарный бюджет Anthropic — 92 МБ сырых (128 МБ тела с base64 минус
+        // резерв): три файла по 32 МБ влезают, четвёртый — нет. Невлезший
+        // бюджет не тратит, поэтому мелкий следом доезжает.
+        val budget = listOf(
+            file("a.pdf", "application/pdf", 32 * mb),
+            file("b.pdf", "application/pdf", 32 * mb),
+            file("c.pdf", "application/pdf", 32 * mb),
+            file("d.pdf", "application/pdf", 32 * mb),
+            file("e.pdf", "application/pdf", 8 * mb),
+        )
+        assertEquals(
+            listOf(null, null, SharedFileUnavailable.TOTAL_LIMIT, SharedFileUnavailable.TOTAL_LIMIT, null),
+            sharedFileProblems(budget, ModelProtocol.ANTHROPIC_MESSAGES),
+        )
+    }
+
+    @Test fun budgetCountsOnlyDeliveredBytesAndUnknownProtocolClaimsNothing() {
+        val mb = 1024 * 1024L
+        fun file(name: String, mime: String, bytes: Long) = SharedFile(
+            name,
+            mime,
+            part = FilePart(name, mime, filePath = "/tmp/$name", sizeBytes = bytes),
+        )
+        // OpenAI: 25 МБ аудио + PDF 30 МБ вместе упираются в суммарные 50 МБ;
+        // невлезший PDF бюджет не тратит, и мелкий следом уходит.
+        val files = listOf(
+            file("voice.mp3", "audio/mpeg", 25 * mb),
+            file("doc.pdf", "application/pdf", 30 * mb),
+            file("more.pdf", "application/pdf", 5 * mb),
+        )
+        assertEquals(
+            listOf(null, SharedFileUnavailable.TOTAL_LIMIT, null),
+            sharedFileProblems(files, ModelProtocol.OPENAI_COMPLETIONS),
+        )
+        // Протокол неизвестен — размеры не утверждаем: уходят все три файла.
+        assertEquals(listOf(null, null, null), sharedFileProblems(files, null))
+
+        // Формат вне провода — забота маппера (заметка там), бюджет он не тратит.
+        val mixed = listOf(file("clip.mp4", "video/mp4", 40 * mb), file("doc.pdf", "application/pdf", 30 * mb))
+        assertEquals(listOf(null, null), sharedFileProblems(mixed, ModelProtocol.OPENAI_COMPLETIONS))
+    }
+
     @Test fun fileDeliveryWarningCoversSkipReasonsAndModelSupport() {
         val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
+        // Видео: OpenAI-провод его не принимает — своя честная причина,
+        // отличающаяся от «модель не поддерживает формат».
+        assertEquals(
+            R.string.share_file_skip_video_unsupported,
+            fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS),
+        )
+        // Аудио в Anthropic — та же честность про интерфейс провайдера.
+        assertEquals(
+            R.string.share_file_skip_audio_unsupported,
+            fileDeliveryWarning(
+                SharedFile("note.mp3", "audio/mpeg", part = FilePart("note.mp3", "audio/mpeg", "AAAA")),
+                ModelProtocol.ANTHROPIC_MESSAGES,
+            ),
+        )
+        // Прочий формат вне матрицы — про поддержку моделью.
         assertEquals(
             R.string.share_file_skip_unsupported_model,
-            fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS),
+            fileDeliveryWarning(
+                SharedFile("arc.zip", "application/zip", part = FilePart("arc.zip", "application/zip", "AAAA")),
+                ModelProtocol.GEMINI_GENERATE,
+            ),
         )
         assertNull(fileDeliveryWarning(video, ModelProtocol.GEMINI_GENERATE))
         // Протокол неизвестен — недоставку не утверждаем.
@@ -832,8 +999,470 @@ class ShareSessionViewModelTest {
             R.string.share_file_skip_unreadable,
             fileDeliveryWarning(SharedFile("c", "application/pdf", unavailable = SharedFileUnavailable.UNREADABLE), null),
         )
+        // Динамическая причина из лимитов протокола — та же строка, что и у факта загрузки.
+        val big = SharedFile("big.pdf", "application/pdf", part = FilePart("big.pdf", "application/pdf", filePath = "/tmp/b", sizeBytes = 40L * 1024 * 1024))
+        assertEquals(
+            R.string.share_file_skip_too_large,
+            fileDeliveryWarning(big, ModelProtocol.ANTHROPIC_MESSAGES, sharedFileProblems(listOf(big), ModelProtocol.ANTHROPIC_MESSAGES).single()),
+        )
         // Текстовый файл уезжает контекстом запроса на любом протоколе.
         assertNull(fileDeliveryWarning(SharedFile("n.txt", "text/plain", text = "x"), ModelProtocol.ANTHROPIC_MESSAGES))
+    }
+
+    @Test fun fileDeliveryWarningReflectsVideoCompression() {
+        val video = SharedFile("clip.mp4", "video/mp4", part = FilePart("clip.mp4", "video/mp4", "AAAA"))
+        // Сжатый вариант — мягкая пометка: модель получила уменьшенное видео.
+        assertEquals(
+            R.string.share_file_video_compressed,
+            fileDeliveryWarning(
+                video.copy(videoCompression = VideoCompressionOutcome.COMPRESSED),
+                ModelProtocol.GEMINI_GENERATE,
+            ),
+        )
+        // Ушёл оригинал — риск долгого ответа важнее advisory каталога.
+        assertEquals(
+            R.string.share_file_video_compress_failed,
+            fileDeliveryWarning(
+                video.copy(videoCompression = VideoCompressionOutcome.FAILED),
+                ModelProtocol.GEMINI_GENERATE,
+                advisory = ModelFileAdvisory.VIDEO,
+            ),
+        )
+        // Advisory важнее пометки об успешном сжатии.
+        assertEquals(
+            R.string.share_file_model_video_advisory,
+            fileDeliveryWarning(
+                video.copy(videoCompression = VideoCompressionOutcome.COMPRESSED),
+                ModelProtocol.GEMINI_GENERATE,
+                advisory = ModelFileAdvisory.VIDEO,
+            ),
+        )
+        // Недоставка важнее итога сжатия: видео не уйдёт вовсе.
+        assertEquals(
+            R.string.share_file_skip_video_unsupported,
+            fileDeliveryWarning(
+                video.copy(videoCompression = VideoCompressionOutcome.FAILED),
+                ModelProtocol.OPENAI_COMPLETIONS,
+            ),
+        )
+        // Недоставка из лимитов (problem != null) тоже важнее итога сжатия.
+        assertEquals(
+            R.string.share_file_skip_too_large,
+            fileDeliveryWarning(
+                video.copy(videoCompression = VideoCompressionOutcome.FAILED),
+                ModelProtocol.GEMINI_GENERATE,
+                problem = SharedFileUnavailable.TOO_LARGE,
+            ),
+        )
+        // Без видео-статуса строк о сжатии нет.
+        assertNull(fileDeliveryWarning(video, ModelProtocol.GEMINI_GENERATE))
+    }
+
+    @Test fun sharedFileOfStagedDeliversCompressedCopy() {
+        val compressed = java.io.File.createTempFile("clip", ".mp4").apply { writeBytes(ByteArray(10)) }
+        try {
+            val file = sharedFileOfStaged(
+                name = "clip.mov",
+                mime = "video/quicktime",
+                limit = SHARE_MAX_FILE_BYTES.toLong(),
+                compressionAttempted = true,
+                compressed = compressed,
+            )
+            // Сжатая копия уезжает как MP4: контейнер изменился — имя и MIME с ним.
+            assertEquals("clip.mp4", file.name)
+            assertEquals("video/mp4", file.mimeType)
+            assertEquals(compressed.absolutePath, file.part?.filePath)
+            assertEquals(10L, file.part?.byteSize)
+            assertEquals(VideoCompressionOutcome.COMPRESSED, file.videoCompression)
+            assertNull(file.unavailable)
+        } finally {
+            compressed.delete()
+        }
+    }
+
+    @Test fun sharedFileOfStagedFallsBackToOriginalWhenCompressionFails() {
+        val original = java.io.File.createTempFile("orig", ".mov").apply { writeBytes(ByteArray(4)) }
+        try {
+            val failed = sharedFileOfStaged(
+                name = "clip.mov",
+                mime = "video/quicktime",
+                limit = SHARE_MAX_FILE_BYTES.toLong(),
+                compressionAttempted = true,
+                staged = StagedShareFile(original, complete = true),
+            )
+            // Сбой сжатия — оригинал с честной пометкой для UI.
+            assertEquals("clip.mov", failed.name)
+            assertEquals("video/quicktime", failed.mimeType)
+            assertEquals(original.absolutePath, failed.part?.filePath)
+            assertEquals(VideoCompressionOutcome.FAILED, failed.videoCompression)
+
+            // Без попытки сжатия (не видео либо переключатель выключен) статуса нет.
+            val untouched = sharedFileOfStaged(
+                name = "doc.pdf",
+                mime = "application/pdf",
+                limit = SHARE_MAX_FILE_BYTES.toLong(),
+                compressionAttempted = false,
+                staged = StagedShareFile(original, complete = true),
+            )
+            assertNull(untouched.videoCompression)
+        } finally {
+            original.delete()
+        }
+    }
+
+    @Test fun sharedFileOfStagedRespectsLimitsAndDeletesIncompleteCopy() {
+        // Суммарный бюджет исчерпан — файл не доставляется.
+        assertEquals(
+            SharedFileUnavailable.TOTAL_LIMIT,
+            sharedFileOfStaged("a.mp4", "video/mp4", limit = 0, compressionAttempted = true).unavailable,
+        )
+        assertEquals(
+            SharedFileUnavailable.UNREADABLE,
+            sharedFileOfStaged("b.mp4", "video/mp4", limit = SHARE_MAX_FILE_BYTES.toLong(), compressionAttempted = false).unavailable,
+        )
+        // Неполная копия удаляется; причина зависит от того, какой лимит её оборвал.
+        val byFileLimit = java.io.File.createTempFile("big", ".bin")
+        assertEquals(
+            SharedFileUnavailable.TOO_LARGE,
+            sharedFileOfStaged(
+                "c.mp4",
+                "video/mp4",
+                limit = SHARE_MAX_FILE_BYTES.toLong(),
+                compressionAttempted = true,
+                staged = StagedShareFile(byFileLimit, complete = false),
+            ).unavailable,
+        )
+        assertFalse(byFileLimit.exists())
+        val byTotalLimit = java.io.File.createTempFile("big2", ".bin")
+        assertEquals(
+            SharedFileUnavailable.TOTAL_LIMIT,
+            sharedFileOfStaged(
+                "d.mp4",
+                "video/mp4",
+                limit = SHARE_MAX_FILE_BYTES.toLong() - 1,
+                compressionAttempted = true,
+                staged = StagedShareFile(byTotalLimit, complete = false),
+            ).unavailable,
+        )
+        assertFalse(byTotalLimit.exists())
+    }
+
+    @Test fun compressedVideoNameFollowsMp4Container() {
+        assertEquals("clip.mp4", compressedVideoName("clip.mov"))
+        assertEquals("clip.mp4", compressedVideoName("clip"))
+        assertEquals(".hidden.mp4", compressedVideoName(".hidden"))
+        assertEquals("a.b.mp4", compressedVideoName("a.b.mkv"))
+    }
+
+    @Test fun withCompressionStatusReportsProgressUntilNull() = runBlocking {
+        // Контракт статуса: 0 до работы, проценты по ходу, null после — на любом выходе.
+        val seen = mutableListOf<Int?>()
+        assertTrue(
+            withCompressionStatus({ state -> seen += state }) { onProgress ->
+                onProgress(42)
+                onProgress(80)
+                true
+            },
+        )
+        assertEquals(listOf<Int?>(0, 42, 80, null), seen)
+
+        seen.clear()
+        val failure = runCatching {
+            withCompressionStatus({ state -> seen += state }) { error("compress failed") }
+        }.exceptionOrNull()
+        assertNotNull(failure)
+        assertEquals(listOf<Int?>(0, null), seen)
+
+        seen.clear()
+        assertFalse(withCompressionStatus({ state -> seen += state }) { false })
+        assertEquals(listOf<Int?>(0, null), seen)
+    }
+
+    @Test fun withCompressionStatusClearsStateOnCancellation() = runBlocking {
+        // «null на любом выходе» включает отмену — самый хрупкий путь.
+        val seen = mutableListOf<Int?>()
+        val job = launch {
+            withCompressionStatus({ state -> seen += state }) { awaitCancellation() }
+        }
+        yield()
+        job.cancelAndJoin()
+        assertEquals(listOf<Int?>(0, null), seen)
+    }
+
+    @Test fun stagingLimitNarrowsByRemainingBudget() {
+        assertEquals(SHARE_MAX_FILE_BYTES.toLong(), stagingLimit(0L))
+        // Ровно лимит файла в остатке — сужения нет.
+        assertEquals(
+            SHARE_MAX_FILE_BYTES.toLong(),
+            stagingLimit((SHARE_MAX_FILES_TOTAL_BYTES - SHARE_MAX_FILE_BYTES).toLong()),
+        )
+        // Остаток меньше лимита файла — потолок сужается до остатка.
+        assertEquals(10L, stagingLimit((SHARE_MAX_FILES_TOTAL_BYTES - 10).toLong()))
+        // Бюджет исчерпан — копии не будет.
+        assertTrue(stagingLimit(SHARE_MAX_FILES_TOTAL_BYTES.toLong()) <= 0)
+        assertTrue(stagingLimit((SHARE_MAX_FILES_TOTAL_BYTES + 5).toLong()) <= 0)
+    }
+
+    @Test fun videoCompressionOffSendsOriginalWithoutTranscoding() {
+        // OFF — обходной путь: уходит оригинал, предупреждение о неудаче
+        // сжатия не появляется (compressionAttempted = false).
+        assertNull(videoCompressionPresetOrNull(VideoCompression.OFF, "video/mp4", 100L))
+    }
+
+    @Test fun videoCompressionPresetNeedsVideoMimeAndBudget() {
+        assertEquals(
+            VideoCompressionPreset.STRONG,
+            videoCompressionPresetOrNull(VideoCompression.STRONG, "video/mp4", 100L),
+        )
+        // Не видео — транскодировать нечего.
+        assertNull(videoCompressionPresetOrNull(VideoCompression.STANDARD, "image/png", 100L))
+        // Бюджет исчерпан — копия не нужна.
+        assertNull(videoCompressionPresetOrNull(VideoCompression.STANDARD, "video/mp4", 0L))
+    }
+
+    @Test fun compressedCopyOrNullKeepsOnlyCopyWithinLimit() {
+        val ok = java.io.File.createTempFile("copy", ".mp4").apply { writeBytes(ByteArray(10)) }
+        try {
+            assertEquals(ok, compressedCopyOrNull(ok, produced = true, limit = 10L))
+        } finally {
+            ok.delete()
+        }
+        // Копия больше лимита бюджета — удаляется, уходит оригинал.
+        val big = java.io.File.createTempFile("big", ".mp4").apply { writeBytes(ByteArray(11)) }
+        assertNull(compressedCopyOrNull(big, produced = true, limit = 10L))
+        assertFalse(big.exists())
+        // Сжатие не произвело файл — удаляется пустой хвост.
+        val empty = java.io.File.createTempFile("empty", ".mp4")
+        assertNull(compressedCopyOrNull(empty, produced = false, limit = 10L))
+        assertFalse(empty.exists())
+    }
+
+    @Test fun fileDeliveryWarningAdvisoryFlagsUndeclaredSupportButNeverBlocks() {
+        val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
+        val pdf = SharedFile("doc.pdf", "application/pdf", part = FilePart("doc.pdf", "application/pdf", "AAAA"))
+        val image = SharedFile("pic.png", "image/png", part = FilePart("pic.png", "image/png", "AAAA"))
+        val audio = SharedFile("note.mp3", "audio/mpeg", part = FilePart("note.mp3", "audio/mpeg", "AAAA"))
+        val docx = SharedFile(
+            "spec.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            part = FilePart("spec.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "AAAA"),
+        )
+
+        // Файлы уезжают проводом (Gemini), но модель не заявляет их категории —
+        // advisory-строки вместо спокойного «уйдёт».
+        assertEquals(
+            R.string.share_file_model_video_advisory,
+            fileDeliveryWarning(video, ModelProtocol.GEMINI_GENERATE, advisory = ModelFileAdvisory.VIDEO),
+        )
+        assertEquals(
+            R.string.share_file_model_pdf_advisory,
+            fileDeliveryWarning(pdf, ModelProtocol.GEMINI_GENERATE, advisory = ModelFileAdvisory.PDF),
+        )
+        assertEquals(
+            R.string.share_file_model_image_advisory,
+            fileDeliveryWarning(image, ModelProtocol.GEMINI_GENERATE, advisory = ModelFileAdvisory.IMAGE),
+        )
+        assertEquals(
+            R.string.share_file_model_audio_advisory,
+            fileDeliveryWarning(audio, ModelProtocol.GEMINI_GENERATE, advisory = ModelFileAdvisory.AUDIO),
+        )
+        assertEquals(
+            R.string.share_file_model_file_advisory,
+            fileDeliveryWarning(docx, ModelProtocol.OPENAI_RESPONSES, advisory = ModelFileAdvisory.FILE),
+        )
+        // Заявленная поддержка и отсутствие advisory — никакой строки.
+        assertNull(fileDeliveryWarning(pdf, ModelProtocol.GEMINI_GENERATE))
+        // Недоставка важнее: при problem показывается её причина, не advisory.
+        assertEquals(
+            R.string.share_file_skip_too_large,
+            fileDeliveryWarning(
+                SharedFile("big.mp4", "video/mpeg", unavailable = SharedFileUnavailable.TOO_LARGE),
+                ModelProtocol.GEMINI_GENERATE,
+                advisory = ModelFileAdvisory.VIDEO,
+            ),
+        )
+    }
+
+    @Test fun buildShareAskAdvisoryWarnsInContentButStillAttaches() {
+        val templates = SharePromptTemplates(
+            text = "Текст: %1\$s\n",
+            image = "Изображение: %1\$s\n",
+            file = "Файл: %1\$s\n",
+            fileText = "Файл %1\$s:\n%2\$s\n",
+            fileTooLarge = "Большой: %1\$s (%2\$d)\n",
+            fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
+            fileTooMany = "Лишний: %1\$s (%2\$d)\n",
+            fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
+        )
+        val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
+        val pdf = SharedFile("doc.pdf", "application/pdf", part = FilePart("doc.pdf", "application/pdf", "AAAA"))
+        val textFile = SharedFile("note.txt", "text/plain", text = "привет")
+        // Каталог: модель заявляет текст/изображения/PDF, но не видео.
+        val support = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image", "pdf"))
+
+        val ask = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            listOf(video, pdf, textFile),
+            protocol = ModelProtocol.GEMINI_GENERATE,
+            modelSupport = support,
+            visionEnabled = true,
+        )
+        // Advisory только про видео; PDF и текст описаны обычно. Файлы доставлены.
+        assertTrue(ask.contentDesc.contains("Advisory: clip.mp4 (video/mpeg)"))
+        assertTrue(ask.contentDesc.contains("Файл: doc.pdf (application/pdf)"))
+        assertTrue(ask.contentDesc.contains("Файл note.txt"))
+        assertFalse(ask.contentDesc.contains("Advisory: doc.pdf"))
+        assertFalse(ask.contentDesc.contains("Advisory: note.txt"))
+        assertEquals(listOf("clip.mp4", "doc.pdf"), ask.files.map { it.name })
+
+        // Без данных каталога (или с поддержкой) — описание без предупреждений.
+        val plain = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            listOf(video),
+            protocol = ModelProtocol.GEMINI_GENERATE,
+            visionEnabled = true,
+        )
+        assertFalse(plain.contentDesc.contains("Advisory"))
+        // Изображений в ходе нет — строка недоставки «зрение отключено» не
+        // появляется даже при vision=false (guard по числу изображений).
+        val noImages = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            emptyList(),
+            visionEnabled = false,
+        )
+        assertFalse(noImages.contentDesc.contains("ImagesVisionOff"))
+    }
+
+    @Test fun buildShareAskAdvisoryStaysSilentWhenWireWillNotDeliver() {
+        val templates = SharePromptTemplates(
+            text = "Текст: %1\$s\n",
+            image = "Изображение: %1\$s\n",
+            file = "Файл: %1\$s\n",
+            fileText = "Файл %1\$s:\n%2\$s\n",
+            fileTooLarge = "Большой: %1\$s (%2\$d)\n",
+            fileTotalLimit = "Суммарно: %1\$s (%2\$d)\n",
+            fileTooMany = "Лишний: %1\$s (%2\$d)\n",
+            fileUnreadable = "Нечитаемый: %1\$s\n",
+            fileModelAdvisory = "Advisory: %1\$s\n",
+            imagesModelAdvisory = "ImagesAdvisory\n",
+            imagesVisionDisabled = "ImagesVisionOff\n",
+        )
+        // Видео на OpenAI-проводе не уедет байтами (маппер допишет свою заметку):
+        // advisory «содержимое отправлено, но модель может не поддерживать»
+        // противоречил бы ей — предупреждение каталога молчит.
+        val video = SharedFile("clip.mp4", "video/mpeg", part = FilePart("clip.mp4", "video/mpeg", "AAAA"))
+        val support = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image", "pdf"))
+
+        val ask = buildShareAsk(
+            SharePayload(null, emptyList(), emptyList()),
+            "вопрос",
+            templates,
+            emptyList(),
+            listOf(video),
+            protocol = ModelProtocol.OPENAI_COMPLETIONS,
+            modelSupport = support,
+            visionEnabled = true,
+        )
+        assertFalse(ask.contentDesc.contains("Advisory"))
+        // Файл уходит в запрос целиком — байты вырежет маппер и допишет заметку
+        // недоставки (см. filesUnsupportedNote); advisory про «отправлено, но...»
+        // здесь противоречил бы ей.
+        assertEquals(listOf("clip.mp4"), ask.files.map { it.name })
+
+        // Панель и описание используют один гейт: панель показывает недоставку
+        // (fileContentSkipped), а не advisory.
+        assertTrue(fileContentSkipped(video, ModelProtocol.OPENAI_COMPLETIONS, null))
+        assertNull(fileModelAdvisory(video, ModelProtocol.OPENAI_COMPLETIONS, null, support))
+    }
+
+    @Test fun imagesAdvisoryWarnsOnlyForUndeclaredImages() {
+        // Изображения уезжают на любом проводе: advisory их не режет
+        // (buildShareAsk всегда добавляет их в images), только предупреждает.
+        val textOnly = ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf"))
+        assertEquals(ModelFileAdvisory.IMAGE, imagesModelAdvisory(1, textOnly))
+        // Изображений в ходе нет — предупреждать не о чем.
+        assertNull(imagesModelAdvisory(0, textOnly))
+        // Изображения заявлены либо данных каталога нет — молчим.
+        assertNull(imagesModelAdvisory(1, ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"))))
+        assertNull(imagesModelAdvisory(1, null))
+    }
+
+    @Test fun videoDeliveryFollowsDeclaredModalitiesInPanelToo() {
+        val video = SharedFile("clip.mp4", "video/mp4", part = FilePart("clip.mp4", "video/mp4", "AAAA"))
+        val declaredVideo = ModelFileSupport(
+            attachment = true, inputModalities = setOf("text", "video"), trustedForDelivery = true,
+        )
+        // Факт только из community-каталога — предупреждение остаётся, доставку
+        // не открывает (панель и маппер обязаны сходиться).
+        val catalogSaysVideo = ModelFileSupport(attachment = true, inputModalities = setOf("text", "video"))
+
+        // Модель заявила видео в листинге провайдера — видео уезжает video_url-частью:
+        // панель не обещает недоставку, бюджет его считает, advisory молчит.
+        assertEquals(
+            listOf(null),
+            sharedFileProblems(listOf(video), ModelProtocol.OPENAI_COMPLETIONS, declaredVideo),
+        )
+        assertNull(fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS, null, null, declaredVideo))
+        assertNull(fileModelAdvisory(video, ModelProtocol.OPENAI_COMPLETIONS, null, declaredVideo))
+
+        // Каталог заявил, листинг нет — видео не уезжает: честная недоставка.
+        assertEquals(
+            R.string.share_file_skip_video_unsupported,
+            fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS, null, null, catalogSaysVideo),
+        )
+        assertTrue(fileContentSkipped(video, ModelProtocol.OPENAI_COMPLETIONS, null, catalogSaysVideo))
+
+        // Не заявила — прежняя честная недоставка проводом.
+        assertEquals(
+            R.string.share_file_skip_video_unsupported,
+            fileDeliveryWarning(video, ModelProtocol.OPENAI_COMPLETIONS, null, null, ModelFileSupport(inputModalities = setOf("text"))),
+        )
+        assertTrue(
+            fileContentSkipped(video, ModelProtocol.OPENAI_COMPLETIONS, null, ModelFileSupport(inputModalities = setOf("text"))),
+        )
+    }
+
+    @Test fun imagesDeliveryWarningPrioritizesVisionOverCatalogAdvisory() {
+        val declared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "image"))
+        val notDeclared = ModelFileSupport(attachment = true, inputModalities = setOf("text", "pdf"))
+
+        // Зрение выключено — недоставка важнее advisory: агент вырежет образы
+        // с заметкой, и «будет отправлено, но...» было бы ложью.
+        assertEquals(
+            R.string.share_images_skip_vision_disabled,
+            imagesDeliveryWarning(false, 1, declared),
+        )
+        assertEquals(
+            R.string.share_images_skip_vision_disabled,
+            imagesDeliveryWarning(false, 1, notDeclared),
+        )
+        // Модель не найдена в каталоге (support = null) — но агент всё равно
+        // режет при vision=false: панель обязана сказать, а не молчать.
+        assertEquals(
+            R.string.share_images_skip_vision_disabled,
+            imagesDeliveryWarning(false, 1, null),
+        )
+        // Зрение включено — advisory каталога либо молчание.
+        assertEquals(R.string.share_file_model_image_advisory, imagesDeliveryWarning(true, 1, notDeclared))
+        assertNull(imagesDeliveryWarning(true, 1, declared))
+        // Флаг ещё не прочитан — про зрение не утверждаем; advisory каталога остаётся.
+        assertEquals(R.string.share_file_model_image_advisory, imagesDeliveryWarning(null, 1, notDeclared))
+        assertNull(imagesDeliveryWarning(null, 1, declared))
+        // Изображений в ходе нет — нечего предупреждать.
+        assertNull(imagesDeliveryWarning(false, 0, notDeclared))
+        assertNull(imagesDeliveryWarning(true, 0, notDeclared))
     }
 
     @Test fun pinOfPastTurnUpdatesMemoryAndStorage_andPinOfCurrentRidesItsRecord() = runTest(dispatcher) {

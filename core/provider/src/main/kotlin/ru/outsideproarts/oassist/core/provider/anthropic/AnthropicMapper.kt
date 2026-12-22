@@ -16,8 +16,10 @@ import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.provider.ProviderError
 import ru.outsideproarts.oassist.core.provider.ProviderJson
 import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
+import ru.outsideproarts.oassist.core.provider.normalizeFileMime
 import ru.outsideproarts.oassist.core.provider.openai.ToolSchemaDto
 import ru.outsideproarts.oassist.core.provider.supportsFileMime
+import ru.outsideproarts.oassist.core.provider.wirePayload
 
 /**
  * Маппинг доменных сообщений в формат Anthropic Messages API:
@@ -192,8 +194,8 @@ private fun contentBlocks(text: String, images: List<ImagePart>, files: List<Fil
                 put("type", "document")
                 put("source", buildJsonObject {
                     put("type", "base64")
-                    put("media_type", file.mimeType)
-                    put("data", file.dataBase64)
+                    put("media_type", normalizeFileMime(file.mimeType))
+                    put("data", file.wirePayload())
                 })
             })
         }

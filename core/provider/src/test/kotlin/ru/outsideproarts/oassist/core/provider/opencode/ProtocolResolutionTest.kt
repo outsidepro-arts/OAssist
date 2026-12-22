@@ -8,6 +8,72 @@ import ru.outsideproarts.oassist.core.model.ModelProtocol
 class ProtocolResolutionTest {
 
     @Test
+    fun endpointsConstrainNpmAndHeuristic() {
+        // Polza-кейс: маркер каталога ведёт в гемини-путь, но провайдер
+        // заявляет только chat/completions — выбор обязан уважать заявленное.
+        assertEquals(
+            ModelProtocol.OPENAI_COMPLETIONS,
+            ProtocolResolution.resolve(
+                "google/gemini-3.8-flash",
+                override = null,
+                catalogNpm = "@ai-sdk/google",
+                catalogEndpoints = listOf("/api/v1/chat/completions"),
+            ),
+        )
+        // Заявленные пути совпадают с маркером — маркер остаётся предпочтением.
+        assertEquals(
+            ModelProtocol.OPENAI_RESPONSES,
+            ProtocolResolution.resolve(
+                "gpt-5.5",
+                override = null,
+                catalogNpm = "@ai-sdk/openai",
+                catalogEndpoints = listOf("/api/v1/responses", "/api/v1/chat/completions"),
+            ),
+        )
+        // Нет маркера, эвристика вне заявленных путей — самый универсальный
+        // из заявленных.
+        assertEquals(
+            ModelProtocol.OPENAI_COMPLETIONS,
+            ProtocolResolution.resolve(
+                "google/gemini-3.8-flash",
+                override = null,
+                catalogNpm = null,
+                catalogEndpoints = listOf("/api/v1/chat/completions", "/api/v1/responses"),
+            ),
+        )
+        // Неизвестные провайдеру пути (audio/speech и пр.) ограничения не вводят.
+        assertEquals(
+            ModelProtocol.GEMINI_GENERATE,
+            ProtocolResolution.resolve(
+                "gemini-3.8-flash",
+                override = null,
+                catalogNpm = null,
+                catalogEndpoints = listOf("/api/v1/audio/speech"),
+            ),
+        )
+        // Ручной override побеждает заявленные пути.
+        assertEquals(
+            ModelProtocol.GEMINI_GENERATE,
+            ProtocolResolution.resolve(
+                "google/gemini-3.8-flash",
+                override = ModelProtocol.GEMINI_GENERATE,
+                catalogNpm = null,
+                catalogEndpoints = listOf("/api/v1/chat/completions"),
+            ),
+        )
+    }
+
+    @Test
+    fun heuristic_understandsAggregatorVendorPrefixes() {
+        assertEquals(ModelProtocol.GEMINI_GENERATE, ProtocolResolution.heuristic("google/gemini-4-neon"))
+        assertEquals(ModelProtocol.ANTHROPIC_MESSAGES, ProtocolResolution.heuristic("anthropic/claude-opus-4-5"))
+        assertEquals(ModelProtocol.OPENAI_RESPONSES, ProtocolResolution.heuristic("openrouter/openai/gpt-5.5"))
+        // Семейство в не-последнем сегменте тоже находится.
+        assertEquals(ModelProtocol.ANTHROPIC_MESSAGES, ProtocolResolution.heuristic("claude/sonnet-4"))
+        assertEquals(ModelProtocol.GEMINI_GENERATE, ProtocolResolution.heuristic("gemini/pro"))
+    }
+
+    @Test
     fun npmToProtocol_mapsKnownSdkPackages() {
         assertEquals(ModelProtocol.OPENAI_RESPONSES, ProtocolResolution.npmToProtocol("@ai-sdk/openai"))
         assertEquals(ModelProtocol.ANTHROPIC_MESSAGES, ProtocolResolution.npmToProtocol("@ai-sdk/anthropic"))

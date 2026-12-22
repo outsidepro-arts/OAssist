@@ -460,6 +460,17 @@
     <string name="mode_chats_title">Chats</string>
     <string name="mode_chats_autosave">Automatically save chats</string>
     <string name="mode_chats_autosave_hint">A new chat is added to the chat list right away. When off, save it with the "Save chat" button</string>
+    <string name="mode_video_title">Video delivery</string>
+    <string name="mode_video_compress">Video compression</string>
+    <string name="mode_video_off">Off</string>
+    <string name="mode_video_off_desc">The model gets the video as is: large files may exceed the provider limits</string>
+    <string name="mode_video_light">Light</string>
+    <string name="mode_video_light_desc">720p, 24 fps (≈15 MB per minute): quality closer to the original</string>
+    <string name="mode_video_standard">Standard</string>
+    <string name="mode_video_standard_desc">480p, 15 fps (≈8 MB per minute): compact format for the model</string>
+    <string name="mode_video_strong">Strong</string>
+    <string name="mode_video_strong_desc">360p, 12 fps (≈4 MB per minute): smallest size for large videos</string>
+    <string name="mode_video_compress_hint">Compressed video fits the provider limits and the model responds faster. If compression fails, the original is sent</string>
     <string name="diagnostics_title">Diagnostics</string>
     <string name="diagnostics_subtitle">Application recording and reports for developers</string>
     <string name="diagnostics_record">Detailed recording</string>

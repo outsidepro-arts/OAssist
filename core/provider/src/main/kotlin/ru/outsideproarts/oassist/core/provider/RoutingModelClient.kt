@@ -86,6 +86,7 @@ class RoutingModelClient internal constructor(
             modelId = modelId,
             override = override,
             catalogNpm = key?.let { modelsDev?.npmFor(it, modelId) },
+            catalogEndpoints = (modelInfo(modelId) ?: fetchedModels[modelId])?.catalogEndpoints,
         )
     }
 
@@ -103,6 +104,27 @@ class RoutingModelClient internal constructor(
     /** Первый протокол, которым пойдёт запрос (та же логика, что у [protocolsFor]). */
     override suspend fun resolvedProtocol(modelId: String): ModelProtocol =
         protocolsFor(modelId, protocolOverride(modelId)).first()
+
+    /**
+     * Заявленная моделью поддержка входа; доставку не блокирует. Источники по
+     * убыванию близости к правде конкретного профиля: провайдерский листинг
+     * моделей (его `input_modalities`) → каталог models.dev → null (молчим).
+     * Данные каталога открывают доставку вне матрицы (видео) только у профилей
+     * без листинга ([ModelFetchScheme.NONE], ручной ввод): там каталог —
+     * единственный источник, а отказ провайдера отрабатывает повтор без вложений.
+     */
+    override suspend fun declaredFileSupport(modelId: String): ModelFileSupport? {
+        val declared = (modelInfo(modelId) ?: fetchedModels[modelId])?.declaredFileSupport()
+        if (declared != null) return declared
+        val catalog = modelsDev ?: return null
+        val key = catalogKey(template.baseUrl)
+        val fact = if (key != null) {
+            catalog.fileSupportFor(key, modelId)
+        } else {
+            catalog.fileSupportForEndpoint(template.baseUrl, modelId)
+        }
+        return fact?.copy(trustedForDelivery = fetchScheme == ModelFetchScheme.NONE)
+    }
 
     override suspend fun fetchModels(): List<ModelInfo> {
         if (fetchScheme == ModelFetchScheme.NONE) return emptyList()
@@ -215,7 +237,7 @@ internal fun protocolClient(
     http: HttpClient,
     modelInfo: suspend (String) -> ModelInfo? = { null },
 ): ModelClient = when (protocol) {
-    ModelProtocol.OPENAI_COMPLETIONS -> OpenAiCompatibleClient(endpoint, http)
+    ModelProtocol.OPENAI_COMPLETIONS -> OpenAiCompatibleClient(endpoint, http, modelInfo)
     ModelProtocol.OPENAI_RESPONSES -> OpenAiResponsesClient(endpoint, http)
     ModelProtocol.ANTHROPIC_MESSAGES -> AnthropicClient(endpoint, http, modelInfo)
     ModelProtocol.GEMINI_GENERATE -> GeminiClient(endpoint, http)

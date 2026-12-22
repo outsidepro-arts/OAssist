@@ -85,6 +85,21 @@ fun ModeConfigRoute(
                 }
             })
         },
+        onModelPicked = { providerId ->
+            // Тихое обновление листинга при выборе модели: факты модели
+            // (модальности, пути API) обязаны быть свежими, успех не озвучивается.
+            catalog.refresh(providerId, operation = {
+                val profile = providers.find { it.id == providerId }
+                    ?: throw CatalogProviderMissing()
+                val fetched = AgentFactory.get().modelClientFor(profile).fetchModels()
+                providersRepo?.refreshModelCatalog(profile, fetched)
+                fetched
+            }, onSuccess = {}, onFailure = { e ->
+                if (e !is CatalogProviderMissing) {
+                    showToast(context, R.string.models_refresh_error, ProviderError.from(e).userMessage(context))
+                }
+            })
+        },
         onProviderSelected = { catalog.select(it) },
         isProbing = catalog.isProbing,
         onProbeModel = { providerId, modelId ->

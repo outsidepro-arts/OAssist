@@ -52,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -81,6 +82,7 @@ import ru.outsideproarts.oassist.core.model.SpeechOutputChannel
 import ru.outsideproarts.oassist.core.model.SttConfig
 import ru.outsideproarts.oassist.core.model.SttEngine
 import ru.outsideproarts.oassist.core.model.TtsConfig
+import ru.outsideproarts.oassist.core.model.VideoCompression
 import ru.outsideproarts.oassist.core.speech.SpeechHandle
 import ru.outsideproarts.oassist.core.speech.BtInputDecision
 import ru.outsideproarts.oassist.core.speech.VoiceHandle
@@ -106,6 +108,8 @@ fun ModeConfigScreen(
     isLoadingModels: Boolean,
     onSave: (ModeConfig) -> Unit,
     onRefreshModels: (providerId: String) -> Unit,
+    /** Выбор модели — тихое обновление листинга (факты модели: модальности, пути API). */
+    onModelPicked: (providerId: String) -> Unit = {},
     onProviderSelected: (providerId: String) -> Unit,
     isProbing: Boolean,
     onProbeModel: (providerId: String, modelId: String) -> Unit,
@@ -174,6 +178,9 @@ fun ModeConfigScreen(
     )
     var soundEnabled by rememberSaveable { mutableStateOf(config?.effectiveSoundEnabled() ?: true) }
     var autoSaveChats by rememberSaveable { mutableStateOf(config?.effectiveAutoSaveChats() ?: true) }
+    var videoCompression by rememberSaveable {
+        mutableStateOf(config?.effectiveVideoCompression() ?: VideoCompression.STANDARD)
+    }
     val baseStt = config?.effectiveStt() ?: SttConfig.DEFAULT
     var sttEngine by rememberSaveable { mutableStateOf(baseStt.engine) }
     var sttLanguage by rememberSaveable { mutableStateOf(baseStt.language) }
@@ -185,6 +192,7 @@ fun ModeConfigScreen(
     var engineExpanded by remember { mutableStateOf(false) }
     var localeExpanded by remember { mutableStateOf(false) }
     var voiceExpanded by remember { mutableStateOf(false) }
+    var videoCompressionExpanded by remember { mutableStateOf(false) }
 
     // Синхронизация с сохранённым конфигом: modeConfigs прилетает асинхронно
     // (null — ещё не загружен), ресинк — только по приходу реального источника.
@@ -226,6 +234,7 @@ fun ModeConfigScreen(
             ttsNarrative = tts.narrative
             soundEnabled = config.effectiveSoundEnabled()
             autoSaveChats = config.effectiveAutoSaveChats()
+            videoCompression = config.effectiveVideoCompression()
             val stt = config.effectiveStt()
             sttEngine = stt.engine
             sttLanguage = stt.language
@@ -322,6 +331,7 @@ fun ModeConfigScreen(
                 ),
                 soundEnabled = soundEnabled,
                 autoSaveChats = autoSaveChats,
+                videoCompression = videoCompression,
             ),
         )
     }
@@ -454,6 +464,9 @@ fun ModeConfigScreen(
                         onPick = {
                             modelId = it
                             modelPickerOpen = false
+                            // Факты выбранной модели (модальности, endpoints)
+                            // обновляются тихо и ложатся в каталог профиля.
+                            onModelPicked(providerId)
                         },
                         onDismiss = { modelPickerOpen = false },
                     )
@@ -651,6 +664,62 @@ fun ModeConfigScreen(
                         onCheckedChange = { showInChat = it },
                         onState = onState,
                         offState = offState,
+                    )
+
+                    OAssistSectionHeading(text = stringResource(R.string.mode_video_title))
+                    // Выпадающий список (а не переключатель): уровней сжатия
+                    // несколько, у каждого — свои кадр/частота/размер.
+                    ExposedDropdownMenuBox(
+                        expanded = videoCompressionExpanded,
+                        onExpandedChange = { videoCompressionExpanded = it },
+                    ) {
+                        OutlinedTextField(
+                            value = videoCompressionLabel(videoCompression),
+                            onValueChange = {},
+                            label = { Text(stringResource(R.string.mode_video_compress)) },
+                            readOnly = true,
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = videoCompressionExpanded)
+                            },
+                            supportingText = { Text(videoCompressionDescription(videoCompression)) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                .oassistDropdownClassName(),
+                        )
+                        ExposedDropdownMenu(
+                            expanded = videoCompressionExpanded,
+                            onDismissRequest = { videoCompressionExpanded = false },
+                        ) {
+                            VideoCompression.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(videoCompressionLabel(option))
+                                            Text(
+                                                text = videoCompressionDescription(option),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    // Выбранность — состояние пункта: TalkBack
+                                    // озвучивает её, а не только текст.
+                                    modifier = Modifier.semantics {
+                                        selected = option == videoCompression
+                                    },
+                                    onClick = {
+                                        videoCompression = option
+                                        videoCompressionExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.mode_video_compress_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -1373,6 +1442,22 @@ private fun protocolName(protocol: ModelProtocol): String = when (protocol) {
     ModelProtocol.OPENAI_RESPONSES -> stringResource(R.string.protocol_openai_responses)
     ModelProtocol.ANTHROPIC_MESSAGES -> stringResource(R.string.protocol_anthropic_messages)
     ModelProtocol.GEMINI_GENERATE -> stringResource(R.string.protocol_gemini_generate)
+}
+
+@Composable
+private fun videoCompressionLabel(option: VideoCompression): String = when (option) {
+    VideoCompression.OFF -> stringResource(R.string.mode_video_off)
+    VideoCompression.LIGHT -> stringResource(R.string.mode_video_light)
+    VideoCompression.STANDARD -> stringResource(R.string.mode_video_standard)
+    VideoCompression.STRONG -> stringResource(R.string.mode_video_strong)
+}
+
+@Composable
+private fun videoCompressionDescription(option: VideoCompression): String = when (option) {
+    VideoCompression.OFF -> stringResource(R.string.mode_video_off_desc)
+    VideoCompression.LIGHT -> stringResource(R.string.mode_video_light_desc)
+    VideoCompression.STANDARD -> stringResource(R.string.mode_video_standard_desc)
+    VideoCompression.STRONG -> stringResource(R.string.mode_video_strong_desc)
 }
 
 /**

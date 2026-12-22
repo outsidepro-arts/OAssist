@@ -15,6 +15,7 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.InternalAPI
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
@@ -38,6 +39,83 @@ import ru.outsideproarts.oassist.core.model.ProviderProfile
  * per-model override побеждает фикс профиля.
  */
 class RoutingModelClientTest {
+
+    @Test
+    fun resolvedProtocolHonorsDeclaredEndpointsOfTheProfile() = runTest {
+        var metadata: ru.outsideproarts.oassist.core.model.ModelInfo? = null
+        val engine = http { respond("""{"data":[]}""", headers = headersOf("Content-Type", "application/json")) }
+        try {
+            val client = ModelClient.create(ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics,
+                profile(null), emptySecrets, engine, modelInfo = { metadata })
+            // Кастомный шлюз заявляет только chat/completions для gemini-модели:
+            // провод обязан уйти в заявленный путь, а не гадаться по имени
+            // (живой кейс Polza: google/gemini-* на OpenAI-совместимом API).
+            metadata = ru.outsideproarts.oassist.core.model.ModelInfo(
+                "google/gemini-3.8-flash", catalogEndpoints = listOf("/api/v1/chat/completions"),
+            )
+            assertEquals(ModelProtocol.OPENAI_COMPLETIONS, client.resolvedProtocol("google/gemini-3.8-flash"))
+        } finally { engine.close() }
+    }
+
+    @Test
+    fun declaredFileSupportPrefersProviderListingFacts() = runTest {
+        var metadata: ru.outsideproarts.oassist.core.model.ModelInfo? = null
+        val engine = http { respond("""{"data":[]}""", headers = headersOf("Content-Type", "application/json")) }
+        try {
+            val client = ModelClient.create(ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics,
+                profile(null), emptySecrets, engine, modelInfo = { metadata })
+            // Факты провайдерского листинга — главный источник поддержки входа.
+            metadata = ru.outsideproarts.oassist.core.model.ModelInfo(
+                "google/gemini-3.8-flash", inputModalities = setOf("text", "video", "file"),
+            )
+            assertEquals(
+                ru.outsideproarts.oassist.core.provider.ModelFileSupport(
+                    attachment = true, inputModalities = setOf("text", "video", "file"), trustedForDelivery = true,
+                ),
+                client.declaredFileSupport("google/gemini-3.8-flash"),
+            )
+            // Листинг без модальностей — «нет фактов»: путь дальше (models.dev) молчит.
+            metadata = ru.outsideproarts.oassist.core.model.ModelInfo("m")
+            assertNull(client.declaredFileSupport("m"))
+        } finally { engine.close() }
+    }
+
+    @Test
+    fun noListingProfilesTrustCatalogFactsForVideoDelivery() = runBlocking {
+        // Профиль с ручным вводом моделей (fetchScheme NONE): листинга нет вовсе,
+        // каталог — единственный источник фактов, и его видео-факт открывает
+        // доставку (отказ провайдера отрабатывает повтор без вложений).
+        val catalogEngine = MockEngine {
+            respond(
+                """{"google":{"models":{"gemini-4-argon":{"attachment":true,"modalities":{"input":["text","video"]}}}}}""",
+                headers = headersOf("Content-Type", "application/json"),
+            )
+        }
+        val modelsDev = ru.outsideproarts.oassist.core.provider.modelsdev.ModelsDevCatalog(
+            HttpClient(catalogEngine),
+            object : ru.outsideproarts.oassist.core.provider.modelsdev.ModelsDevCache {
+                var snapshot: ru.outsideproarts.oassist.core.provider.modelsdev.ModelsDevSnapshot? = null
+                override suspend fun read(providerKey: String) = snapshot
+                override suspend fun write(
+                    providerKey: String,
+                    snapshot: ru.outsideproarts.oassist.core.provider.modelsdev.ModelsDevSnapshot,
+                ) {
+                    this.snapshot = snapshot
+                }
+            },
+        )
+        val engine = http { respond("""{"data":[]}""", headers = headersOf("Content-Type", "application/json")) }
+        try {
+            val client = ModelClient.create(ru.outsideproarts.oassist.core.model.diagnostics.Diagnostics,
+                profile(null).copy(fetchScheme = ModelFetchScheme.NONE), emptySecrets, engine,
+                modelInfo = { null }, modelsDev = modelsDev)
+            val support = client.declaredFileSupport("google/gemini-4-argon")
+            assertTrue(support.declaredVideo())
+        } finally {
+            engine.close()
+            catalogEngine.close()
+        }
+    }
 
     @Test
     fun fetchedNonChatModelIsRejectedBeforeProbeAndStreamDespiteOverride() = runTest {

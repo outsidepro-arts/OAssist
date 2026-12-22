@@ -20,6 +20,7 @@ import ru.outsideproarts.oassist.core.model.ProviderUsage
 import ru.outsideproarts.oassist.core.model.mergeUsage
 import ru.outsideproarts.oassist.core.model.parseMessageId
 import ru.outsideproarts.oassist.core.provider.ChatChunk
+import ru.outsideproarts.oassist.core.provider.declaredVideo
 import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.model.ContextData
@@ -126,20 +127,33 @@ class AgentLoop(
             attributes = mapOf("mode" to sessionScope, "operation" to "agent"), secrets = diagnosticSecrets())
         try {
         val currentInput = modelUserInput ?: ModelUserInput(userMessage)
-        val messages = buildList {
-            addAll(trimHistoryFiles(trimHistoryAudio(history)))
-            add(
-                ChatMessage(
-                    ChatRole.USER,
-                    currentInput.requestText,
-                    audio = audio,
-                    images = images.orEmpty(),
-                    files = files.orEmpty(),
-                    contextData = currentInput.context,
-                ),
-            )
-        }.toMutableList()
+        // trimHistoryFiles — по списку «история + текущий ход»: текущий запрос
+        // повторяет вложение прошлого (Share кладёт файл в каждый запрос), и обе
+        // копии уехали бы в модель.
+        val messages = trimHistoryFiles(
+            buildList {
+                addAll(trimHistoryAudio(history))
+                add(
+                    ChatMessage(
+                        ChatRole.USER,
+                        currentInput.requestText,
+                        audio = audio,
+                        images = images.orEmpty(),
+                        files = files.orEmpty(),
+                        contextData = currentInput.context,
+                    ),
+                )
+            },
+        ).toMutableList()
         val currentUserIndex = history.size
+        // Бюджет файлов запроса — по протоколу, которым пойдёт запрос (как
+        // предупреждения Share о недоставке вложений).
+        val fileProtocol = modelClient.resolvedProtocol(modelId)
+        // Факт листинга о видео — тот же источник, что у маппера и панели Share:
+        // видео, уезжающее `video_url`-частью, обязано тратить бюджет запроса.
+        // Сбой чтения факта — молчание (не открываем доставку), ход не роняем.
+        val fileVideoDeclared = runCatching { modelClient.declaredFileSupport(modelId) }
+            .getOrNull().declaredVideo()
         val turnStart = messages.size
         var turnDelivered = false
         var startedCallId: String? = null
@@ -199,9 +213,12 @@ class AgentLoop(
                     )
                 }
             }
+            // Файлы — по бюджету запроса: текущий ход и закреплённые референсы
+            // важнее прошлых вложений, невлезшее уходит заметкой.
+            val fileBudgeted = enforceFileBudget(budgetedMessages, currentUserIndex, fileProtocol, fileVideoDeclared)
             // Закреплённые образы истории — в текущее сообщение: свежая позиция
             // гарантирует, что модель увидит референс (см. hoistPinnedImages).
-            val hoisted = hoistPinnedImages(budgetedMessages, currentUserIndex)
+            val hoisted = hoistPinnedImages(fileBudgeted, currentUserIndex)
             val roundMessages = buildRuntimeMessages(
                 hoisted.messages,
                 currentUserIndex,
@@ -230,7 +247,16 @@ class AgentLoop(
                     tools = tools,
                     reasoningEnabled = reasoningEnabled,
                 )
-            }).flowOn(DiagnosticContext(diagnosticOperation, secrets = diagnosticSecrets())).collect { chunk ->
+            }).retryWithoutAttachments(roundMessages) { stripped ->
+                // Провайдер отклонил тело с вложениями как слишком большое:
+                // повтор без файлов (с заметкой) завершает ход ответом.
+                modelClient.chatCompletionStream(
+                    modelId = modelId,
+                    messages = stripped,
+                    tools = tools,
+                    reasoningEnabled = reasoningEnabled,
+                )
+            }.flowOn(DiagnosticContext(diagnosticOperation, secrets = diagnosticSecrets())).collect { chunk ->
                 when (chunk) {
                     is ChatChunk.Content -> contentSb.append(chunk.delta)
                     // Мысли — live (UI показывает процесс размышления), без буферизации.

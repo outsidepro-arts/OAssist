@@ -457,6 +457,17 @@
     <string name="mode_chats_title">Диалоги</string>
     <string name="mode_chats_autosave">Автоматически сохранять чаты</string>
     <string name="mode_chats_autosave_hint">Новый диалог сразу попадает в список чатов. При выключении диалог сохраняется кнопкой «Сохранить чат»</string>
+    <string name="mode_video_title">Отправка видео</string>
+    <string name="mode_video_compress">Сжатие видео</string>
+    <string name="mode_video_off">Выключено</string>
+    <string name="mode_video_off_desc">Модель получает видео как есть: большие файлы могут не пройти лимиты провайдера</string>
+    <string name="mode_video_light">Лёгкое</string>
+    <string name="mode_video_light_desc">720p, 24 кадра/с (≈15 МБ в минуту): качество ближе к исходному</string>
+    <string name="mode_video_standard">Стандартное</string>
+    <string name="mode_video_standard_desc">480p, 15 кадров/с (≈8 МБ в минуту): компактный формат для модели</string>
+    <string name="mode_video_strong">Сильное</string>
+    <string name="mode_video_strong_desc">360p, 12 кадров/с (≈4 МБ в минуту): минимальный размер для больших видео</string>
+    <string name="mode_video_compress_hint">Сжатое видео помещается в лимиты провайдера, и модель отвечает быстрее. Если сжать видео не удалось, отправляется оригинал</string>
     <string name="diagnostics_title">Диагностика</string>
     <string name="diagnostics_subtitle">Запись работы приложения и отчёт для разработчиков</string>
     <string name="diagnostics_record">Подробная запись</string>

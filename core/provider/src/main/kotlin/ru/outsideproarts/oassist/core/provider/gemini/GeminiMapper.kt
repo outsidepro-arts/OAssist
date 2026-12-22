@@ -7,8 +7,13 @@ import kotlinx.serialization.json.put
 import ru.outsideproarts.oassist.core.provider.ChatChunk
 import ru.outsideproarts.oassist.core.model.ChatMessage
 import ru.outsideproarts.oassist.core.model.ChatRole
+import ru.outsideproarts.oassist.core.model.ModelProtocol
 import ru.outsideproarts.oassist.core.provider.ProviderJson
+import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
+import ru.outsideproarts.oassist.core.provider.normalizeFileMime
 import ru.outsideproarts.oassist.core.provider.openai.ToolSchemaDto
+import ru.outsideproarts.oassist.core.provider.supportsFileMime
+import ru.outsideproarts.oassist.core.provider.wirePayload
 
 /**
  * Маппинг доменных сообщений в формат Gemini:
@@ -36,7 +41,15 @@ internal fun mapGeminiContents(messages: List<ChatMessage>, replayOrigin: String
             ChatRole.USER -> listOf(GeminiContentDto(
                 role = "user",
                 parts = buildList {
-                    if (msg.content.isNotEmpty()) add(GeminiPartDto(text = msg.content))
+                    // Файлы-вложения: Gemini принимает inlineData с документированным
+                    // списком MIME (видео, аудио, PDF, текст) — байты уходят как есть.
+                    // Вне списка провайдер отклонил бы запрос целиком: такой файл
+                    // получает заметку в тексте (см. FileWire).
+                    val (wireFiles, droppedFiles) = msg.files.partition {
+                        ModelProtocol.GEMINI_GENERATE.supportsFileMime(it.mimeType)
+                    }
+                    val body = msg.content + filesUnsupportedNote(droppedFiles)
+                    if (body.isNotEmpty()) add(GeminiPartDto(text = body))
                     msg.audio?.let { audio ->
                         add(GeminiPartDto(inlineData = GeminiBlobDto(
                             mimeType = audio.mimeType,
@@ -49,12 +62,10 @@ internal fun mapGeminiContents(messages: List<ChatMessage>, replayOrigin: String
                             data = img.imageBase64,
                         )))
                     }
-                    // Файлы-вложения: Gemini принимает inlineData с любым MIME
-                    // (видео, аудио, PDF, текст) — байты уходят как есть.
-                    msg.files.forEach { file ->
+                    wireFiles.forEach { file ->
                         add(GeminiPartDto(inlineData = GeminiBlobDto(
-                            mimeType = file.mimeType,
-                            data = file.dataBase64,
+                            mimeType = normalizeFileMime(file.mimeType),
+                            data = file.wirePayload(),
                         )))
                     }
                     // Пустой ход без аудио — как раньше: один пустой текстовый парт.

@@ -21,6 +21,7 @@ import ru.outsideproarts.oassist.core.model.SpeechOutputChannel
 import ru.outsideproarts.oassist.core.model.SttConfig
 import ru.outsideproarts.oassist.core.model.SttEngine
 import ru.outsideproarts.oassist.core.model.TtsConfig
+import ru.outsideproarts.oassist.core.model.VideoCompression
 
 class ProviderConfigCodecTest {
 
@@ -451,6 +452,32 @@ class ProviderConfigCodecTest {
         val legacy = json.decodeFromString<ModeConfig>("""{"mode":"CHAT"}""")
         assertEquals(null, legacy.soundEnabled)
         assertEquals(true, legacy.effectiveSoundEnabled())
+    }
+
+    @Test
+    fun modeConfig_videoCompression_roundTripAndLegacyDefault() {
+        val config = ModeConfig(
+            mode = AssistMode.SHARE,
+            videoCompression = VideoCompression.STRONG,
+        )
+
+        val decoded = json.decodeFromString<ModeConfig>(json.encodeToString(config))
+
+        assertEquals(config, decoded)
+        assertEquals(VideoCompression.STRONG, decoded.effectiveVideoCompression())
+
+        val legacy = json.decodeFromString<ModeConfig>("""{"mode":"SHARE"}""")
+        assertEquals(null, legacy.videoCompression)
+        assertEquals(VideoCompression.STANDARD, legacy.effectiveVideoCompression())
+    }
+
+    @Test
+    fun modeConfig_legacyCompressVideoKeyIsIgnored() {
+        // Булево compressVideo — промежуточный формат тестовых сборок, не
+        // выпускался: ключ читается как отсутствующий, сжатие — дефолтный пресет.
+        val legacy = json.decodeFromString<ModeConfig>("""{"mode":"SHARE","compressVideo":false}""")
+        assertEquals(null, legacy.videoCompression)
+        assertEquals(VideoCompression.STANDARD, legacy.effectiveVideoCompression())
     }
 
     @Test

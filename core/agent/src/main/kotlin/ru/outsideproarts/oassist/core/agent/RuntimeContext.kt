@@ -229,6 +229,10 @@ private fun historicalData(message: ChatMessage, id: String?): ChatMessage = Cha
     ),
     audio = message.audio,
     images = message.images,
+    // Файлы истории уезжают как у изображений: их держит trimHistoryFiles
+    // (только последнее сообщение с вложениями и закреплённые), а бюджет
+    // запроса режет невлезшее (см. enforceFileBudget).
+    files = message.files,
 )
 
 private fun uniqueWireCallId(id: String, groupIndex: Int, callOffset: Int, used: MutableSet<String>): String {

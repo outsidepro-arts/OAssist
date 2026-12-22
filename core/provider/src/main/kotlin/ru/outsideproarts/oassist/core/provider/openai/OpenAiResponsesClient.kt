@@ -37,17 +37,19 @@ import ru.outsideproarts.oassist.core.model.ChatRole
 import ru.outsideproarts.oassist.core.provider.EndpointConfig
 import ru.outsideproarts.oassist.core.provider.ImageCodec
 import ru.outsideproarts.oassist.core.provider.ModelClient
-import ru.outsideproarts.oassist.core.provider.OPENAI_AUDIO_FILE_FORMATS
 import ru.outsideproarts.oassist.core.provider.ProviderError
 import ru.outsideproarts.oassist.core.provider.ProviderJson
 import ru.outsideproarts.oassist.core.provider.RateLimitHeaders
 import ru.outsideproarts.oassist.core.provider.dataUri
 import ru.outsideproarts.oassist.core.provider.detectStreamErrorMessage
 import ru.outsideproarts.oassist.core.provider.dialogKey
+import ru.outsideproarts.oassist.core.provider.fileAudioFormat
 import ru.outsideproarts.oassist.core.provider.fetchModelCatalog
 import ru.outsideproarts.oassist.core.provider.filesUnsupportedNote
 import ru.outsideproarts.oassist.core.provider.isProtocolUnsupportedMessage
 import ru.outsideproarts.oassist.core.provider.supportsFileMime
+import ru.outsideproarts.oassist.core.provider.wirePayload
+import ru.outsideproarts.oassist.core.provider.streamedFiles
 import ru.outsideproarts.oassist.core.provider.withRateLimits
 
 /**
@@ -123,7 +125,7 @@ class OpenAiResponsesClient internal constructor(
                 url.takeFrom(responsesUrl())
                 applyAuth(dialogKey = dialogKey(messages))
                 contentType(ContentType.Application.Json)
-                setBodyDecorated(endpoint, requestDto, diagnosticParent)
+                setBodyDecorated(endpoint, requestDto, diagnosticParent, messages.streamedFiles())
             },
         ) {
             val pending = mutableMapOf<String, PendingCall>()
@@ -395,11 +397,11 @@ class OpenAiResponsesClient internal constructor(
                     }
                     wireFiles.forEach { file ->
                         add(buildJsonObject {
-                            val audioFormat = OPENAI_AUDIO_FILE_FORMATS[file.mimeType]
+                            val audioFormat = fileAudioFormat(file.mimeType)
                             if (audioFormat != null) {
                                 put("type", "input_audio")
                                 put("input_audio", buildJsonObject {
-                                    put("data", file.dataBase64)
+                                    put("data", file.wirePayload())
                                     put("format", audioFormat)
                                 })
                             } else {

@@ -126,6 +126,21 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
     /** Файлы-вложения сессии: текстом в контекст, бинарники байтами (см. [SharedFile]). */
     var files by mutableStateOf<List<SharedFile>>(emptyList())
         private set
+
+    /**
+     * Прогресс сжатия видео-вложений, % (null — сжатия нет): живой статус и
+     * прогрессбар панели (см. OAssistLiveStatus). Состояние в VM, а не в
+     * композиции: пересоздание Activity не должно терять статус идущей
+     * загрузки. Пишется ходом загрузки вложений (см. loadShareFiles и его
+     * onCompression) — статус не обещает работу, которой нет.
+     */
+    var videoCompressionPercent by mutableStateOf<Int?>(null)
+        private set
+
+    /** Прогресс сжатия пишет ход загрузки вложений (см. loadShareFiles.onCompression). */
+    fun videoCompression(percent: Int?) {
+        videoCompressionPercent = percent
+    }
     var payloadReady by mutableStateOf(false)
         private set
     var payloadLoadFailed by mutableStateOf(false)
@@ -137,9 +152,13 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
     var saveFailed by mutableStateOf(false)
         private set
     private var isClosing = false
-    // Отправка блокируется только идущим стримом или сменой разговора — как в Chat:
-    // идущая или сбойная запись не должна останавливать диалог (очередь дозапишет).
-    val canSend: Boolean get() = payloadReady && !isClosing && !isChangingConversation && !isStreaming
+    // Отправка блокируется идущим стримом, сменой разговора и загрузкой вложений
+    // (payloadReady; сжатие видео входит в неё явным контрактом — отправка не должна
+    // уходить вхолостую, пока вложения ещё готовятся). Идущая или сбойная запись
+    // диалог не останавливает (очередь дозапишет) — как в Chat.
+    val canSend: Boolean
+        get() = payloadReady && videoCompressionPercent == null &&
+            !isClosing && !isChangingConversation && !isStreaming
     private var payloadJob: Job? = null
     private var streamJob: Job? = null
     private var changeJob: Job? = null
@@ -443,13 +462,14 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
 
     /**
      * Генерация, отложенная сбойным стиранием, стартует после успешного повтора.
-     * Если к этому моменту идёт другая генерация, повтор не запускается —
+     * Если к этому моменту идёт другая генерация либо готовятся вложения (в т.ч.
+     * сжатие видео — отправка в это время закрыта), повтор не запускается —
      * пользователь видит тост, действие не теряется молча.
      */
     private fun continuePendingRegenerate(removalTurnId: String) {
         val request = pendingRegenerates.remove(removalTurnId) ?: return
         if (isClosing || isChangingConversation) return
-        if (isStreaming) {
+        if (isStreaming || !payloadReady || videoCompressionPercent != null) {
             _toasts.tryEmit(
                 ShareToast.Res(
                     ru.outsideproarts.oassist.feature.share.R.string.share_regenerate_skipped,
@@ -883,6 +903,13 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
      */
     fun regenerateTurn(turnId: String, request: ShareAskRequest) {
         if (isClosing || isChangingConversation || isStreaming) return
+        // Повтор генерации — тоже отправка: пока готовятся вложения (в т.ч.
+        // сжатие видео), отправка недоступна ни одним путём. Инвариант —
+        // готовность вложений ([payloadReady]), а не мгновенный процент сжатия:
+        // между файлами у процентов бывают паузы-лазейки. Отложенный retryAsk
+        // ниже защищён этим же входом: payloadReady не возвращается в false,
+        // а офлайн-очередь требует canSend на входе.
+        if (!payloadReady || videoCompressionPercent != null) return
         if (request.query.isBlank() && request.audio == null) return
         pendingRetry = null
         pendingRegenerates[turnId] = request
@@ -918,6 +945,8 @@ class ShareSessionViewModel internal constructor(private val chatStore: ShareCha
      */
     fun regenerateActive() {
         if (isClosing || isChangingConversation || isStreaming) return
+        // См. regenerateTurn: отправка закрыта, пока готовятся вложения.
+        if (!payloadReady || videoCompressionPercent != null) return
         val request = lastAskRequest ?: return
         retryAsk(request)
     }

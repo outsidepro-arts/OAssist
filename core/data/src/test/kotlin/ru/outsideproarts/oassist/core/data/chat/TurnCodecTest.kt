@@ -92,9 +92,13 @@ class TurnCodecTest {
         assertEquals(base64("IMG"), restored.userImages.single().imageBase64)
         assertEquals(100, restored.userImages.single().width)
         // Файл-вложение: байты и исходное имя переживают перезапись payload.
-        assertEquals(base64("PDF"), restored.userFiles.single().dataBase64)
-        assertEquals("report.pdf", restored.userFiles.single().name)
-        assertEquals("application/pdf", restored.userFiles.single().mimeType)
+        // Байты лежат файлом на диске (десятки МБ не держим в памяти) —
+        // восстановленное вложение указывает на них и знает размер.
+        val file = restored.userFiles.single()
+        assertEquals("report.pdf", file.name)
+        assertEquals("application/pdf", file.mimeType)
+        assertEquals(3, file.byteSize)
+        assertEquals("PDF", file.filePath?.let { java.io.File(it).readBytes() }?.toString(Charsets.UTF_8))
         // Хронологическое полотно: мысль → тул (порядок сохраняется).
         assertEquals(2, restored.work.size)
         assertEquals("Смотрю…", (restored.work[0] as WorkEvent.Thought).text)
@@ -169,7 +173,13 @@ class TurnCodecTest {
 
         val pinned = TurnCodec.pinPayload(TurnCodec.pinPayload(payload, 0, MessagePin("n"))!!, 2, MessagePin())!!
         val restored = TurnCodec.decode(pinned, media)!!
-        assertEquals(fullTurn().withMessagePin(0, pinned = true, note = "n").withMessagePin(2, pinned = true), restored)
+        // Вложения восстановлены файлами на диске (форму проверяет roundTrip) —
+        // здесь сравнивается семантика закрепления.
+        assertEquals(
+            fullTurn().withMessagePin(0, pinned = true, note = "n").withMessagePin(2, pinned = true)
+                .copy(userFiles = restored.userFiles),
+            restored,
+        )
 
         val cleared = TurnCodec.decode(TurnCodec.pinPayload(pinned, 0, null)!!, media)!!
         assertNull(cleared.userPin)

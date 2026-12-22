@@ -113,7 +113,6 @@
         <!-- VoiceInteractionService: assist-жест -->
         <service
             android:name=".vis.OAssistVoiceInteractionService"
-            android:directBootAware="true"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_VOICE_INTERACTION">
@@ -128,7 +127,6 @@
         <!-- VoiceInteractionSessionService: сессия assist -->
         <service
             android:name=".vis.OAssistVoiceInteractionSessionService"
-            android:directBootAware="true"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_VOICE_INTERACTION">
@@ -140,7 +138,6 @@
         <!-- RecognitionService: стаб для ROLE_ASSISTANT -->
         <service
             android:name=".vis.OAssistRecognitionService"
-            android:directBootAware="true"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_RECOGNITION_SERVICE">
@@ -155,7 +152,6 @@
         <!-- AccessibilityService: пассивный снимок экрана + жесты по запросу тулов -->
         <service
             android:name=".a11y.OAssistAccessibilityService"
-            android:directBootAware="true"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -170,7 +166,6 @@
         <!-- NotificationListenerService: чтение уведомлений по запросу тулов -->
         <service
             android:name=".notify.OAssistNotificationListener"
-            android:directBootAware="true"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">

@@ -38,6 +38,7 @@ import ru.outsideproarts.oassist.core.provider.dialogKey
 import ru.outsideproarts.oassist.core.provider.fetchModelCatalog
 import ru.outsideproarts.oassist.core.provider.isProtocolUnsupportedMessage
 import ru.outsideproarts.oassist.core.provider.resolveProviderAuth
+import ru.outsideproarts.oassist.core.provider.streamedFiles
 import ru.outsideproarts.oassist.core.provider.withRateLimits
 import ru.outsideproarts.oassist.core.provider.openai.ToolSchemaDto
 import ru.outsideproarts.oassist.core.model.diagnostics.emit
@@ -135,7 +136,7 @@ class AnthropicClient internal constructor(
                     headers.append("anthropic-beta", (existing + THINKING_BINDING_BETA).distinct().joinToString(","))
                 }
                 contentType(ContentType.Application.Json)
-                setBodyDecorated(endpoint, requestDto, diagnosticParent)
+                setBodyDecorated(endpoint, requestDto, diagnosticParent, messages.streamedFiles())
             },
         ) {
             val acc = AnthropicStreamAccumulator()
