@@ -305,8 +305,9 @@ class ShareIncomingPayloadUiTest {
                     scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_unsupported_model),
                 ).assertCountEquals(0)
             }
-            // Пятый файл сверх лимита числа — своё предупреждение.
-            launch(List(5) { bin }).use { scenario ->
+            // Файл сверх лимита числа (10 файлов за запрос, см. SHARE_MAX_FILES
+            // в ShareActivity) — своё предупреждение.
+            launch(List(11) { bin }).use { scenario ->
                 compose.dismissShareKeyboard(scenario)
                 val warning = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_too_many)
                 compose.waitUntil(10_000) {
