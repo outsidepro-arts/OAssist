@@ -268,10 +268,12 @@ class ShareIncomingPayloadUiTest {
                 return ActivityScenario.launch(intent)
             }
             // Видео не уйдёт модели этого протокола: предупреждение до отправки
-            // и честная заметка модели в самом запросе.
+            // и честная заметка модели в самом запросе. Формулировка для видео —
+            // нейтральная «интерфейс не увозит видеофайлы» (см. filesUnsupportedNote):
+            // отказывает интерфейс провайдера, а не модель.
             launch(listOf(video)).use { scenario ->
                 compose.dismissShareKeyboard(scenario)
-                val warning = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_unsupported_model)
+                val warning = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_video_unsupported)
                 compose.waitUntil(10_000) {
                     runCatching { compose.onNode(hasScrollAction()).performScrollToNode(hasText(warning)); true }.getOrDefault(false)
                 }
@@ -284,7 +286,7 @@ class ShareIncomingPayloadUiTest {
                 compose.waitUntil(10_000) { runCatching { send.assertIsEnabled(); true }.getOrDefault(false) }
                 send.performClick()
                 compose.waitUntil(20_000) { requests.isNotEmpty() }
-                assertTrue(requests.single().toString().contains("формат не поддерживается выбранной моделью"))
+                assertTrue(requests.single().toString().contains("интерфейс не увозит видеофайлы выбранной модели"))
             }
             // Предупреждение следует протоколу модели, а не проводу фикстуры:
             // для Gemini-протокола видео считается доставимым и UI молчит,
@@ -297,8 +299,11 @@ class ShareIncomingPayloadUiTest {
                     scenario.onActivity { ready = ViewModelProvider(it)[ShareSessionViewModel::class.java].payloadReady }
                     ready
                 }
-                val warning = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_unsupported_model)
+                val warning = scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_video_unsupported)
                 compose.onAllNodesWithText(warning).assertCountEquals(0)
+                compose.onAllNodesWithText(
+                    scenario.getString(ru.outsideproarts.oassist.feature.share.R.string.share_file_skip_unsupported_model),
+                ).assertCountEquals(0)
             }
             // Пятый файл сверх лимита числа — своё предупреждение.
             launch(List(5) { bin }).use { scenario ->
